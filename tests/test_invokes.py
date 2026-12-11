@@ -6,11 +6,11 @@ from invokes import InvokeStore, parse
 class InvokeParserTests(unittest.TestCase):
     def test_allowance_phrasings_and_wrappers(self):
         cases = {
-            "allow joey": ("add", ("joey",), 2),
+            "allow joey": ("add", ("joey",), 5),
             "!ask give @alice 3 invokes": ("add", ("alice",), 3),
-            "!rr ask allow alice and bob to invoke your commands": ("add", ("alice", "bob"), 2),
+            "!rr ask allow alice and bob to invoke your commands": ("add", ("alice", "bob"), 5),
             "grant everyone 2 invokes": ("add", ("*",), 2),
-            "global allow": ("add", ('*',), 2),
+            "global allow": ("add", ('*',), 5),
             "global turn off": ("global_off", (), None),
             "take away @alice access": ("deny", ("alice",), None),
         }
@@ -20,7 +20,7 @@ class InvokeParserTests(unittest.TestCase):
                 self.assertIsNotNone(intent)
                 self.assertEqual((intent.action, intent.targets, intent.amount), expected)
 
-    def test_natural_permissions_default_two_and_give_tops_up(self):
+    def test_natural_permissions_default_five_and_give_tops_up(self):
         for raw,targets in [
             ('ask, give permissions to everyone',('*',)),
             ('!ask global allow all users to invoke commands',('*',)),
@@ -28,12 +28,12 @@ class InvokeParserTests(unittest.TestCase):
             ('give permissions to user Saeedmsr',('saeedmsr',)),
             ('give alice and bob permissions',('alice','bob'))]:
             intent=parse(raw)
-            self.assertEqual((intent.action,intent.targets,intent.amount),('add',targets,2))
+            self.assertEqual((intent.action,intent.targets,intent.amount),('add',targets,5))
         for modifier in ('invoke','invocation','command','AI'):
             for target in ('all','everyone','all users','all viewers','every username'):
                 intent=parse('!ask give '+modifier+' permissions to '+target)
                 self.assertIsNotNone(intent)
-                self.assertEqual((intent.action,intent.targets,intent.amount),('add',('*',),2))
+                self.assertEqual((intent.action,intent.targets,intent.amount),('add',('*',),5))
         intent=parse('give alice 4 invokes')
         self.assertEqual((intent.action,intent.amount),('add',4))
 
@@ -136,10 +136,10 @@ class InvokeStoreTests(unittest.TestCase):
         intent=parse('give permissions to everyone')
         self.apply('everyone',intent.targets,intent.action,intent.amount)
         self.assertTrue(self.store.reserve('456','used','stream-A'))
-        self.assertEqual(self.store.limit('456','stream-A'),2)
+        self.assertEqual(self.store.limit('456','stream-A'),5)
         intent=parse('give to alice')
         self.apply('alice',('456',),intent.action,intent.amount)
-        self.assertEqual(self.store.limit('456','stream-A'),4)
+        self.assertEqual(self.store.limit('456','stream-A'),10)
         self.assertTrue(self.store.reserve('456','again','stream-A'))
 
 

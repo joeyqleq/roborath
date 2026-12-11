@@ -5,14 +5,14 @@ import re
 
 
 PAGES = {
-    1: "Help 1/4 | Use !ask for everything: !ask latest Israel news; !ask verify this quote; !ask research the competing sources; !ask tell me a joke. Topics: !rr help stats, permissions or status. Next: !rr help 2.",
+    1: "Help 1/4 | Use !rr for everything: !rr latest Israel news; !rr verify this quote; !rr research competing sources; !rr tell me a joke; !rr ascii a cat. Topics: !rr help stats or permissions. Next: !rr help 2.",
     2: "Help 2/4 | Mario: !rr mario status, on, off, reset, roster, next, scores or leaderboard. Report a first-place finish with !rr win joey. Two matching voters confirm it. Topic: !rr help mario. Next: !rr help 3.",
-    3: "Help 3/4 | Stats: !ask how many words did user alice say? !ask leaderboard by characters. Reminders: !rr remind 20m stretch. Privacy: !privacy; !optout deletes your data; !optin resumes capture. Topics: !rr help memory or alerts. Next: !rr help 4.",
-    4: "Help 4/4 | Owner English: give invoke permissions to all = two more each this stream; give to alice = two more; give alice 3 invokes = three more. Global turn off excludes Joeyleq. Show access; !rr status. Stop talking; resume talking. Topic: !rr help admin.",
+    3: "Help 3/4 | Stats: !rr how many words did user alice say? !rr leaderboard by characters. Reminders: !rr remind 20m stretch. Privacy: !privacy; !optout deletes your data; !optin resumes capture. Topics: !rr help memory or alerts. Next: !rr help 4.",
+    4: "Help 4/4 | Owner English: give invoke permissions to all = five more each this stream; give to alice = five more; give alice 3 invokes = three more. Global turn off excludes Joeyleq. Show access; !rr status. Stop talking; resume talking. Topic: !rr help admin.",
 }
 
 TOPICS = {
-    "ask": "!ask chooses the pipeline: conversation, exact chat statistics, news, verification or research. Examples: !ask latest Israel news; !ask verify this quote; !ask research competing sources. Follow up with !ask. Permissions and invoke limits still apply.",
+    "ask": "!rr chooses the pipeline: conversation, exact chat statistics, news, verification or research. Examples: !rr latest Israel news; !rr verify this quote; !rr research competing sources. !rr ascii a cat requests ASCII art. Permissions and invoke limits still apply.",
     "search": "Search: !search latest NASA moon news. Results are discovery, not proof; ask !verify for a sourced claim check. Current facts may be unavailable.",
     "verify": "Verify: !verify the Earth orbits the Sun. For explanations or disputed history use !verify deep how did the Six-Day War begin? Deep requests use the research allowance.",
     "fact": "Use !ask verify this quote for a sourced check. Old !fact, !check and !verify aliases still work. Shared invokes apply when granted; legacy fact access has one use per stream. Failed requests refund allowance.",
@@ -22,13 +22,13 @@ TOPICS = {
     "triggers": "Owner rules: !rr rule add phone when phone => knock knock. Use !rr rule list, test phone phone, disable phone, enable phone or remove phone. Natural: Whenever you hear the word phone, say knock knock. Text matching, not semantic inference.",
     "reminders": "Queue: !rr remind 20m drink water. List: !rr reminders. Cancel: !rr reminder cancel 1. Delay: 1m to 7d, five outstanding per user. Delivery waits for verified live public mode and respects silence.",
     "privacy": "!privacy explains retention. !forgetme or !optout deletes your stored chat data and opts out; !optin resumes interaction. Only public chat is seen; no whispers or stream video.",
-    "permissions": "Joeyleq only: give permissions to everyone or give to alice = two more invokes each this stream. Give alice 3 invokes = three more. Give alice unlimited invokes for this stream = no per-user cap. Remove alice revokes access; global turn off blocks viewers, never Joeyleq. Show access lists permissions.",
-    "admin": "Owner: show access; !rr status. Give permissions to everyone = two more each. Give alice 3 invokes = three more. Give alice unlimited invokes = unlimited this stream. Set alice to 3 invokes = total cap. Remove alice; global turn off. Owner always allowed. No command prefix required.",
+    "permissions": "Joeyleq only: give permissions to everyone or give to alice = five more invokes each this stream. Give alice 3 invokes = three more. Give alice unlimited invokes for this stream = no per-user cap. Remove alice revokes access; global turn off blocks viewers, never Joeyleq. Show access lists permissions.",
+    "admin": "Owner: show access; !rr status. Give permissions to everyone = five more each. Give alice 3 invokes = three more. Give alice unlimited invokes = unlimited this stream. Set alice to 3 invokes = total cap. Remove alice; global turn off. Owner always allowed. No command prefix required.",
     "status": "Owner: !rr status shows state, stream, model and invoke usage. Show access lists allowed/denied users; show access 2 gets page 2. These reports and resume talking remain available during silence. Global turn off always excludes Joeyleq.",
-    "stats": "!ask how many words did user alice say? !ask how many characters did user alice write? !ask when did user alice first speak? Counts exclude username mentions; characters exclude whitespace. First speech is not join/watch time. Captured chat only.",
-    "leaderboard": "!ask who here has spoken the most? ranks by words. !ask leaderboard by messages or !ask leaderboard by characters selects other rankings. Up to four chatters; current stream, retained received chat. RoboRath is excluded.",
+    "stats": "!rr how many words did user alice say? !rr how many characters did user alice write? !rr when did user alice first speak? Counts exclude username mentions; characters exclude whitespace. First speech is not join/watch time. Captured chat only.",
+    "leaderboard": "!rr who here has spoken the most? ranks by words. !rr leaderboard by messages or !rr leaderboard by characters selects other rankings. Up to four chatters; current stream, retained received chat. RoboRath is excluded.",
     "memory": "Received public chat is saved for 30 days, independent of browser refreshes. !ask what did user alice say three hours ago? Missing/disconnected or deleted messages cannot be recovered. Owner notes: !rr remember music => Our favourite band is System of a Down; !rr forget music.",
-    "news": "!ask latest Israel news retrieves dated publisher summaries with a source. !ask latest world news also works. Coverage may be incomplete; no matching recent report means unavailable, not no event. RSS summaries are publisher reports, not independent proof.",
+    "news": "!rr latest Israel news retrieves dated publisher summaries with a source. !rr latest world news also works. Coverage may be incomplete; no matching recent report means unavailable, not no event. RSS summaries are publisher reports, not independent proof.",
     "theme": "Owner: !rr theme status shows the temporary topic theme; !rr theme off stops it. The current Hegseth theme lasts three verified streams, including the activation stream. Comments are capped and respect mute/global-off.",
     "trends": "Google Trends and keyword-volume data are not connected yet. RoboRath cannot currently confirm whether a username was searched in Israel. Missing Trends data does not prove zero searches. Owner setup requires authorized provider access.",
 }

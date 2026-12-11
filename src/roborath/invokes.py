@@ -34,14 +34,14 @@ def parse(text: str) -> InvokeIntent | None:
     if unlimited:return InvokeIntent('unlimited',_parse_targets(unlimited[1]))
     # Natural owner phrasing: a gift means more uses, never a pretend LLM action.
     natural=re.fullmatch(rf'(?:give|grant)\s+(?:(\d+)\s+(?:more\s+)?(?:invokes?|invocations?|uses?)\s+to\s+|(?:permissions?|access)\s+to\s+|to\s+){_TARGETS}',value)
-    if natural:return InvokeIntent('add',_parse_targets(natural[2]),int(natural[1] or 2))
+    if natural:return InvokeIntent('add',_parse_targets(natural[2]),int(natural[1] or 5))
     natural=re.fullmatch(rf'(?:give|grant)\s+{_TARGETS}(?:\s+(?:(\d+)\s+(?:more\s+)?(?:invokes?|invocations?|uses?)|(?:permissions?|access)))?',value)
-    if natural:return InvokeIntent('add',_parse_targets(natural[1]),int(natural[2] or 2))
+    if natural:return InvokeIntent('add',_parse_targets(natural[1]),int(natural[2] or 5))
     natural=re.fullmatch(rf'(?:global\s+)?allow\s+{_TARGETS}(?:\s+to\s+(?:invoke|use)\s+(?:your\s+)?commands)?',value)
-    if natural:return InvokeIntent('add',_parse_targets(natural[1]),2)
+    if natural:return InvokeIntent('add',_parse_targets(natural[1]),5)
     match = re.fullmatch(r"global\s+(allow|turn\s+off|off|disable)", value)
     if match:
-        return InvokeIntent('add',('*',),2) if match[1]=='allow' else InvokeIntent('global_off')
+        return InvokeIntent('add',('*',),5) if match[1]=='allow' else InvokeIntent('global_off')
     match=re.fullmatch(rf'set\s+{_TARGETS}\s+(?:to\s+)?(\d+)\s+invokes?',value)
     if match:return InvokeIntent('set',_parse_targets(match[1]),int(match[2]))
     match = re.fullmatch(rf"(?:allow|grant)\s+{_TARGETS}\s+(\d+)\s+invokes?", value)
@@ -58,7 +58,7 @@ def parse(text: str) -> InvokeIntent | None:
         return InvokeIntent("subtract", _parse_targets(match[2]), int(match[1]))
     match = re.fullmatch(rf"(?:allow|grant|give)\s+{_TARGETS}(?:\s+(?:to\s+)?(?:invoke\s+your\s+commands|all\s+ai|access))?", value)
     if match:
-        return InvokeIntent("add", _parse_targets(match[1]),2)
+        return InvokeIntent("add", _parse_targets(match[1]),5)
     match = re.fullmatch(rf"(?:remove|revoke|block|deny|take\s+away)\s+{_TARGETS}(?:\s+(?:access|invoke\s+access))?", value)
     if match:
         targets = _parse_targets(match[1])

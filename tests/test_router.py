@@ -83,6 +83,12 @@ class RouterTests(unittest.TestCase):
         self.assertGreater(self.db.reserved_total("MERGE"),0)
         self.assertEqual(self.db.reserved_total("NEBIUS"),0)
 
+    def test_opt_in_rotation_uses_requested_models_and_respects_verification(self):
+        self.env.update(ROBORATH_ROTATE_CHAT_MODELS='true',NVIDIA_VERIFIED='true')
+        http=DummyHTTP(); r=Router(self.env,self.db,http)
+        for _ in range(3):asyncio.run(r.complete('hello'))
+        self.assertEqual([x[1] for x in http.calls],['NousResearch/Hermes-4-405B','google/gemini-3.8-flash','nvidia/nemotron-3-ultra-550b-a55b'])
+
     def test_twitch_owner_is_not_bot_or_streamer(self):
         http=DummyHTTP()
         r=Router(self.env,self.db,http)

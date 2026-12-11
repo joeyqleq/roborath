@@ -48,6 +48,14 @@ last_cooldown_notice = {}
 last_quota_notice = {}
 gate = asyncio.Semaphore(2)
 
+# Keep conversational requests behind a deliberately small !rr namespace;
+# administrative and utility verbs are handled before this matcher.
+RR_CHAT = re.compile(
+    r"^!rr\s+(?:(?:ascii)\s+(.{2,700})|"
+    r"(?!(?:ask|help|commands|fact|check|verify|research|search|mario|win|id|doctor|"
+    r"status|show|list|access|theme|remember|forget|remind|reminders|reminder|watch|rule|trends)\b)"
+    r"(.{2,700}))$", re.I)
+
 def init_db():
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(DB_PATH, timeout=20)
@@ -593,7 +601,8 @@ class Bridge:
             if not self.access.can_receive(speaker,raw,strict=strict):
                 return
             mid=event['message_id'];stream=event['_stream_id']
-            ai=bool(parse_public(raw) or re.match(r'^(?:!ask |!rr ask |!search |(?:hey )?roborath\s*[:,!]|@roborath ask )',raw,re.I))
+            ai=bool(parse_public(raw) or RR_CHAT.fullmatch(raw.strip()) or
+                    re.match(r'^(?:!ask |!rr\s+ask |!search |(?:hey )?roborath\s*[:,!]|@roborath ask )',raw,re.I))
             reserved=False
             if ai:
                 reserved=self.access.invokes.reserve(speaker,mid,stream)
@@ -713,8 +722,14 @@ class Bridge:
                             (name,mid))
             self.db.commit()
             return
-        chat_match=re.fullmatch(
-            r"(?:!ask|!rr\s+ask|(?:hey\s+)?roborath\s*[:,!]|@roborath\s+ask)\s+(.{2,700})",cmd,re.I)
+        rr_match=RR_CHAT.fullmatch(cmd)
+        ascii_request=bool(rr_match and rr_match.group(1) is not None)
+        if rr_match:
+            payload=rr_match.group(1) or rr_match.group(2)
+            chat_match=re.fullmatch(r"(.{2,700})",payload,re.S)
+        else:
+            chat_match=re.fullmatch(
+                r"(?:!ask|!rr\s+ask|(?:hey\s+)?roborath\s*[:,!]|@roborath\s+ask)\s+(.{2,700})",cmd,re.I)
         search_match=re.fullmatch(r"!search\s+(.{2,700})",cmd,re.I)
         # Explicit specialist commands win over the generic addressed-chat form.
         parsed=parse_public(raw)
@@ -754,6 +769,10 @@ class Bridge:
                     self.db.execute("UPDATE chat_events SET status='pending' WHERE message_id=?",(mid,))
                     self.db.commit()
                     question=clean_request((search_match or chat_match).group(1) if (search_match or chat_match) else cmd)
+                    if ascii_request:
+                        question=("Create compact ASCII art representing this request: " + question +
+                                  ". Return only plain ASCII characters on one line, using / between rows; "
+                                  "maximum 220 characters. Do not add explanation.")
                     prior=self.context_rows(user,stream)
                     search_followup=is_search_followup(question)
                     resolved_query=resolve_search_query(question,prior)

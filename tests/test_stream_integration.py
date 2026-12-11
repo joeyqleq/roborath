@@ -124,10 +124,35 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_natural_global_grant_creates_allowance_without_model(self):
         await self.bot.on_chat(self.event('naturalglobal','!ask give invoke permissions to all',OWNER))
         self.assertTrue(self.bot.access.can_receive(VIEWER,'!ask hello',True))
-        self.assertEqual(self.bot.access.invokes.limit(VIEWER,'stream-one'),2)
+        self.assertEqual(self.bot.access.invokes.limit(VIEWER,'stream-one'),5)
         await self.bot.on_chat(self.event('naturalglobal','!ask give invoke permissions to all',OWNER))
-        self.assertEqual(self.bot.access.invokes.limit(VIEWER,'stream-one'),2)
-        self.assertTrue(any('2 extra invokes' in f for f in self.frames))
+        self.assertEqual(self.bot.access.invokes.limit(VIEWER,'stream-one'),5)
+        self.assertTrue(any('5 extra invokes' in f for f in self.frames))
+
+    async def test_unified_rr_conversation_and_ascii_prefix(self):
+        await self.bot.on_chat(self.event('unified','!rr how many r are in strawberry?',OWNER))
+        self.assertIn('3 occurrences',self.frames[-1])
+
+        captured={}
+        class FakeRouter:
+            async def complete(inner,question,**kwargs):
+                captured['question']=question
+                return type('Response',(),{'text':' /\\_/\\'})()
+        self.bot.router=FakeRouter()
+        self.adapter.last_send=-1e6
+        bridge.last_user_call.clear()
+        await self.bot.on_chat(self.event('ascii','!rr ascii a cat',OWNER))
+        self.assertIn('ASCII art',captured['question'])
+        self.assertTrue(self.frames[-1].strip())
+
+    async def test_granted_viewer_can_use_generic_rr_conversation_prefix(self):
+        self.bot.access.change(OWNER,'viewer-grant',VIEWER,'viewerx','conversation',True)
+        self.adapter.last_send=-1e6
+        with patch.dict(os.environ,{'ROBORATH_QA_GRANTED_TESTERS':'true'}):
+            await self.bot.on_chat(self.event('viewer-rr','!rr how many r are in strawberry?'))
+        self.assertIn('3 occurrences',self.frames[-1])
+        self.assertEqual(self.bot.db.execute(
+            "SELECT status FROM chat_events WHERE message_id='viewer-rr'").fetchone()[0],'answered')
 
     async def test_global_off_blocks_pending_viewer_send(self):
         self.bot.access.invokes.apply(OWNER,'open',['*'],'allow',None,'stream-one')

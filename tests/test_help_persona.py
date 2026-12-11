@@ -59,7 +59,7 @@ class HelpAndToneTests(unittest.TestCase):
             self.assertNotIn("}", message)
             self.assertIn("!", message)
             self.assertLess(len(message.encode("utf-8")), 421)
-        self.assertIn("!ask tell me a joke", self.messages[0].casefold())
+        self.assertIn("!rr tell me a joke", self.messages[0].casefold())
         self.assertIn("!rr mario", self.messages[1].casefold())
 
     def test_incomplete_commands_have_readable_examples(self):

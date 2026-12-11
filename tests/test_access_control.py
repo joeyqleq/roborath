@@ -62,6 +62,8 @@ class GrammarTests(unittest.TestCase):
             ("!verify this","fact"),("!verify deep why this","research"),
             ("!research why","research"),("!rr help","help")):
             self.assertEqual(requested_capability(text),cap)
+        self.assertEqual(requested_capability("!rr tell me a joke"),"conversation")
+        self.assertEqual(requested_capability("!rr ascii a cat"),"conversation")
         self.assertIsNone(requested_capability("grant @viewerx conversation"))
         self.assertEqual(requested_capability("!ask"),"conversation")
         self.assertEqual(requested_capability("!research"),"research")

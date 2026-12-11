@@ -176,6 +176,7 @@ class Router:
         self.http=client or httpx.AsyncClient(timeout=22,follow_redirects=False)
         self.available_models=available_models or {}
         self._provider_failures: dict[str, tuple[int, float]] = {}
+        self._rotation_index = 0
 
     def _get(self,provider):
         if str(self.env.get(provider+"_ENABLED", "true")).lower() in ("false","0","off","no"):
@@ -246,6 +247,19 @@ class Router:
             )
         last_error=None
         selections=list(self.candidates(tier))
+        if tier == 'chat' and str(self.env.get('ROBORATH_ROTATE_CHAT_MODELS','false')).lower() == 'true':
+            requested=[('NEBIUS','NousResearch/Hermes-4-405B'),('MERGE','google/gemini-3.8-flash'),('NVIDIA','nvidia/nemotron-3-ultra-550b-a55b')]
+            selections=[]
+            for provider,model in requested:
+                info=self._get(provider)
+                catalog=self.available_models.get(provider)
+                _,until=self._provider_failures.get(provider,(0,0.0))
+                if info and (catalog is None or model in catalog) and until<=time.monotonic():
+                    selections.append((provider,model,info))
+            if selections:
+                index=self._rotation_index % len(selections)
+                self._rotation_index+=1
+                selections=selections[index:]+selections[:index]
         if tier=="chat" and quality=="strong":
             preferred=self._get("NEBIUS")
             strong_model=self.env.get("NEBIUS_STRONG_MODEL","")
