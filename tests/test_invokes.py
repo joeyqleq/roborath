@@ -37,6 +37,17 @@ class InvokeParserTests(unittest.TestCase):
         intent=parse('give alice 4 invokes')
         self.assertEqual((intent.action,intent.amount),('add',4))
 
+    def test_spelled_out_extra_invokes_with_optional_bot_name(self):
+        for phrase in (
+            '!rr give xyz username five extra invokes',
+            '!rr roborath give xyz username five extra invokes',
+            '!rr roboraf give xyz username five extra invokes',
+        ):
+            with self.subTest(phrase=phrase):
+                intent=parse(phrase)
+                self.assertEqual((intent.action,intent.targets,intent.amount),
+                                 ('add',('xyz',),5))
+
     def test_ambiguous_or_unsafe_phrases_are_not_controls(self):
         for raw in ("allow me to tell you a story", "how many invokes do I have?", "everyone can invoke commands"):
             self.assertIsNone(parse(raw))

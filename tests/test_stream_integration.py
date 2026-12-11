@@ -129,6 +129,16 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bot.access.invokes.limit(VIEWER,'stream-one'),5)
         self.assertTrue(any('5 extra invokes' in f for f in self.frames))
 
+    async def test_spelled_out_extra_invoke_grant_resolves_username(self):
+        async def lookup(name):
+            self.assertEqual(name,'xyz')
+            return VIEWER,'viewerx'
+        self.bot.lookup_twitch_login=lookup
+        await self.bot.on_chat(self.event(
+            'spelled-five','!rr roborath give xyz username five extra invokes',OWNER))
+        self.assertEqual(self.bot.access.invokes.limit(VIEWER,'stream-one'),5)
+        self.assertIn('5 extra invokes',self.frames[-1])
+
     async def test_unified_rr_conversation_and_ascii_prefix(self):
         await self.bot.on_chat(self.event('unified','!rr how many r are in strawberry?',OWNER))
         self.assertIn('3 occurrences',self.frames[-1])

@@ -7,7 +7,7 @@ import sqlite3
 from typing import Iterable
 
 OWNER_TWITCH_ID = "1414798445"
-PREFIX = re.compile(r"^(?:!?ask\s*[,!:]?\s+|!rr\s+(?:ask\s+)?|(?:hey\s+)?@?roborath\s*[,!:]?\s+)", re.I)
+PREFIX = re.compile(r"^(?:!?ask\s*[,!:]?\s+|!rr\s+(?:(?:ask|roborath|roboraf)\s+)?|(?:hey\s+)?@?roborath\s*[,!:]?\s+)", re.I)
 _USER = r"@?[a-z][a-z0-9_]{2,24}"
 _TARGETS = rf"({_USER}(?:\s*(?:,|and)\s*{_USER})*|every username|everyone|everybody|all(?:\s+users)?|global)"
 
@@ -24,8 +24,14 @@ def parse(text: str) -> InvokeIntent | None:
     value = PREFIX.sub("", str(text).strip(), count=1).strip().casefold().rstrip(".!?")
     value=re.sub(r'^please\s+|\s+please$','',value).strip()
     value=re.sub(r'\b(?:invoke|invocation|command|ai)\s+(permissions?|access)\b',r'\1',value)
-    value=re.sub(r'\b(?:all|every)\s+(?:usernames|chatters|viewers|people)\b','everyone',value)
+    value=re.sub(r'\b(?:all|every)\s+(?:usernames?|chatters|viewers|people)\b','everyone',value)
     value=re.sub(r'\b(?:user|username)\s+(?=@?[a-z][a-z0-9_]{2,24}\b)','',value)
+    value=re.sub(r'\s+usernames?\b','',value)
+    number_words={'one':'1','two':'2','three':'3','four':'4','five':'5','six':'6','seven':'7','eight':'8','nine':'9','ten':'10'}
+    value=re.sub(r'\b(one|two|three|four|five|six|seven|eight|nine|ten)(?=\s+(?:extra\s+)?(?:invokes?|invocations?|uses?)\b)',
+                 lambda match:number_words[match[1]],value)
+    natural=re.fullmatch(rf'(?:give|grant)\s+{_TARGETS}\s+(\d+)\s+extra\s+(?:invokes?|invocations?|uses?)',value)
+    if natural:return InvokeIntent('add',_parse_targets(natural[1]),int(natural[2]))
     # Explicit unlimited gifts are scoped to the current stream, like numbers.
     # Titles and an optional trailing reason do not change the verified target.
     unlimited = re.fullmatch(rf'(?:give|grant|allow)\s+(?:(?:prince|boss|captain|chairman)\s+)?{_TARGETS}\s+(?:unlimited|unliited|unlimted)\s+(?:invokes?|invocations?|uses?)(?:\s+for\s+(?:this|the current)\s+stream)?(?:\s+so\s+[^\n]{{1,240}})?',value)
