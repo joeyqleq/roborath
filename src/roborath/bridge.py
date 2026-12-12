@@ -109,6 +109,8 @@ class Bridge:
         # read the same stale context and reply out of order.
         self._speaker_locks:dict[str,asyncio.Lock]={}
         self._owner_admin_replies=set()
+        self._power_replies=set()
+        self._power_lock=asyncio.Lock()
         self._privacy_replies={}
         self._invoke_notices={}
         self._native_followups=set()
@@ -371,6 +373,8 @@ class Bridge:
 
     def authorize_reply(self, message_id):
         """Re-evaluate mutable permissions at every actual outbound boundary."""
+        if message_id and message_id in self._power_replies:return
+        if self.access.powered_off():raise PermissionError("powered off")
         if message_id and message_id in self._owner_status_replies:return
         if message_id in self._theme_posts:
             sid=(self.live_stream or {}).get('id','')
@@ -583,6 +587,27 @@ class Bridge:
             return
         raw=event.get("message",{}).get("text","")
         if not isinstance(raw,str) or not event.get("message_id"):
+            return
+        command = raw.strip().casefold()
+        if command in ("!rr die", "!rr rise"):
+            async with self._power_lock:
+                mid = event["message_id"]
+                off = command == "!rr die"
+                if not self.access.set_power(speaker, mid, off):
+                    return
+                if not off and self.access.muted():
+                    self.access.set_mute(speaker, mid + ":unmute", False)
+                self._power_replies.add(mid)
+                self._privacy_replies[mid] = (speaker, event.get("chatter_user_login", ""))
+                try:
+                    await self.twitch_reply(
+                        "Affirmative, inducing death right now." if off else
+                        "I'm back, baby! Where's the nearest strip club?", mid)
+                finally:
+                    self._power_replies.discard(mid)
+                    self._privacy_replies.pop(mid, None)
+            return
+        if self.access.powered_off():
             return
         control=re.sub(r'^(?:!ask\s+|!rr\s+(?:ask\s+)?)','',raw.strip(),flags=re.I).strip().casefold().rstrip('.?!')
         if control in ('theme off','theme status') and self.access.is_owner(speaker):

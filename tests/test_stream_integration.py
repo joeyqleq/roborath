@@ -250,6 +250,22 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.bot.transcript.delete_message('second-long-ago')
         self.assertIn('1 captured messages, 3 words',self.bot.transcript.activity_question('stream-one','how many words did viewerx say?'))
 
+    async def test_die_persists_and_only_owner_rise_replies(self):
+        from access_control import TestAccess
+        await self.bot.on_chat(self.event("power-die", "!rr die", OWNER))
+        self.assertIn("Affirmative, inducing death right now.", self.frames[-1])
+        self.assertTrue(TestAccess(self.bot.db, OWNER).powered_off())
+        count = len(self.frames)
+        await self.bot.on_chat(self.event("power-status", "!rr status", OWNER))
+        await self.bot.on_chat(self.event("spoof-rise", "!rr rise", VIEWER))
+        self.assertEqual(len(self.frames), count)
+        with self.assertRaises(PermissionError):
+            self.bot.authorize_reply("late-reply")
+        self.adapter.last_send = -1e6
+        await self.bot.on_chat(self.event("owner-rise", "!rr rise", OWNER))
+        self.assertIn("I'm back, baby!", self.frames[-1])
+        self.assertFalse(self.bot.access.powered_off())
+
     async def test_native_reply_to_verified_bot_uses_chat_and_threads_output(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock

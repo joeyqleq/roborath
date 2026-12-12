@@ -136,6 +136,20 @@ class TestAccess:
         row=self.db.execute("SELECT value FROM rr_runtime_flags WHERE key='muted'").fetchone()
         return bool(row and row[0]=="1")
 
+    def powered_off(self):
+        row = self.db.execute("SELECT value FROM rr_runtime_flags WHERE key='powered_off'").fetchone()
+        return bool(row and row[0] == "1")
+
+    def set_power(self, actor_id, message_id, off):
+        if not self.is_owner(actor_id):
+            return False
+        with self.db:
+            if self.powered_off() == off or not self._audit(message_id, "die" if off else "rise"):
+                return False
+            self.db.execute("INSERT OR REPLACE INTO rr_runtime_flags VALUES ('powered_off',?,?)",
+                            ("1" if off else "0", datetime.now(timezone.utc).isoformat()))
+        return True
+
     def _audit(self,mid:str,action:str,target:str="",cap:str="")->bool:
         if not mid:return False
         cursor=self.db.execute(

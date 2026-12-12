@@ -393,6 +393,9 @@ class IRCAdapter:
         """Post due reminders while connected, with the same paced IRC queue."""
         while self.ws:
             try:
+                if self.bridge.access.powered_off():
+                    await asyncio.sleep(5)
+                    continue
                 self.bridge.prune()
                 self._poll_archives()
                 stream=await self.stream_id()
@@ -530,6 +533,10 @@ class IRCAdapter:
                     continue
                 if payload["room_id"]:
                     self.room_id = payload["room_id"]
+                if self.bridge.access.powered_off():
+                    if payload["message"]["text"].strip().casefold() == "!rr rise":
+                        await self.bridge.on_chat(payload)
+                    continue
                 stream=await self.stream_id()
                 payload["_stream_id"]=stream
                 if self._disconnect_at:
