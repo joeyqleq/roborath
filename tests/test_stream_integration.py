@@ -250,6 +250,17 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.bot.transcript.delete_message('second-long-ago')
         self.assertIn('1 captured messages, 3 words',self.bot.transcript.activity_question('stream-one','how many words did viewerx say?'))
 
+    async def test_native_reply_to_verified_bot_uses_chat_and_threads_output(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        self.bot.router=SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(text="Here is a shorter version.")))
+        event=self.event("native-followup","Make that shorter.",OWNER)
+        event.update(reply_parent_message_id="original-bot-reply",reply_parent_user_id="1591621882",
+                     reply_parent_message_body="Earlier explanation.")
+        await self.bot.on_chat(event)
+        self.assertIn("@reply-parent-msg-id=native-followup",self.frames[-1])
+        self.assertIn("Earlier explanation.",self.bot.router.complete.call_args.kwargs["conversation_context"])
+
     async def test_historical_archive_queries_are_private_by_verified_id(self):
         old=datetime.now(timezone.utc)-timedelta(hours=3)
         self.bot.transcript.record('stream-one','private-old',VIEWER,'viewerx','private historical phrase',old)

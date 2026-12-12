@@ -96,6 +96,8 @@ def parse_privmsg(line):
         "message": {"text": body},
         "room_id": tags.get("room-id", ""),
         "created_utc": created,
+        "reply_parent_message_body": tags.get("reply-parent-msg-body", ""),
+        "reply_parent_message_id": tags.get("reply-parent-msg-id", ""),
         "reply_parent_user_id": tags.get("reply-parent-user-id", ""),
         "reply_parent_user_login": tags.get("reply-parent-user-login", ""),
     }
@@ -343,7 +345,8 @@ class IRCAdapter:
                     (SAEED_TWITCH_ID,)).fetchone()
                 first_saeed_greeting = sent is None
                 profile_prefix = SAEED_FIRST_GREETING if first_saeed_greeting else SAEED_RETURN_GREETING
-            if not THREADED_REPLIES and re.fullmatch(r"[a-z0-9_]{3,25}",login or "",re.I):
+            threaded = THREADED_REPLIES or message_id in self.bridge._native_followups
+            if not threaded and re.fullmatch(r"[a-z0-9_]{3,25}",login or "",re.I):
                 profile_prefix=("@"+login+" "+profile_prefix).strip()
             prefix=profile_prefix+" " if profile_prefix else ""
             answer=prefix+sentence_clip(answer,420-len(prefix.encode()))
@@ -356,7 +359,7 @@ class IRCAdapter:
             # previous model call was generating or the IRC queue was waiting.
             self.bridge.authorize_reply(message_id)
             reference = message_id if re.fullmatch(r"[A-Za-z0-9-]{1,90}", message_id) else ""
-            tag = "@reply-parent-msg-id=" + reference + " " if reference and THREADED_REPLIES else ""
+            tag = "@reply-parent-msg-id=" + reference + " " if reference and threaded else ""
             await self.ws.send(tag + "PRIVMSG #" + CHANNEL + " :" + answer + "\r\n")
             self.last_send = time.monotonic()
             if first_saeed_greeting:

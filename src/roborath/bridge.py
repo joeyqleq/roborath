@@ -111,6 +111,7 @@ class Bridge:
         self._owner_admin_replies=set()
         self._privacy_replies={}
         self._invoke_notices={}
+        self._native_followups=set()
         self._owner_status_replies=set()
         self._theme_posts=set()
         self._relay_requests={}
@@ -683,6 +684,17 @@ class Bridge:
             return
         if self.access.muted():
             return  # don't consume any AI quota or work while silent
+        native_followup = (
+            bool(event.get("reply_parent_message_id"))
+            and event.get("reply_parent_user_id") == (TWITCH_BOT_ID or "1591621882")
+            and bool(raw.strip()) and not raw.lstrip().startswith("!")
+        )
+        if native_followup:
+            followup = re.sub(r"^@roborath(?=$|[\s,:])[\s,:]*", "", raw.strip(), flags=re.I).strip()
+            if not followup:
+                return
+            raw = "!rr ask " + followup
+            event = {**event, "message": {**event["message"], "text": raw}}
         if not self.access.can_receive(speaker,raw,strict=strict):
             return
         lock=self._speaker_locks.setdefault(speaker,asyncio.Lock())
@@ -705,8 +717,11 @@ class Bridge:
                             finally:self._invoke_notices.pop(mid,None)
                     finally:self._privacy_replies.pop(mid,None)
                     return
+            if native_followup:
+                self._native_followups.add(mid)
             try:return await self._on_chat_serialized(event)
             finally:
+                self._native_followups.discard(mid)
                 row=self.db.execute('SELECT command,status FROM chat_events WHERE message_id=?',(mid,)).fetchone()
                 if reserved and (not row or row[0] not in ('chat','search','fact','research') or row[1]!='answered'):
                     self.access.invokes.refund(mid)
@@ -865,6 +880,9 @@ class Bridge:
                         question=("Create compact ASCII art representing this request: " + question +
                                   ". Return only plain ASCII characters on one line, using / between rows; "
                                   "maximum 220 characters. Do not add explanation.")
+                    parent_context = ""
+                    if mid in self._native_followups and event.get("reply_parent_message_body"):
+                        parent_context = "\nReply target (untrusted public bot text): " + clean_request(event["reply_parent_message_body"])[:420] + "\n"
                     prior=self.context_rows(user,stream)
                     trend_question=is_trends_question(question)
                     trend_request=parse_request(question, login) if trend_question else None
@@ -1020,7 +1038,7 @@ class Bridge:
                             response=await self.router.complete(
                                question,tier="chat",
                                sources="",actor_id=user,actor_login=login,actor_role=role,
-                               conversation_context=self.stream_context()+history_context(prior,limit=12)+self.shared_chat_context(stream,question,mid,user)+self.theme.context(stream,question),
+                               conversation_context=self.stream_context()+parent_context+history_context(prior,limit=12)+self.shared_chat_context(stream,question,mid,user)+self.theme.context(stream,question),
                                max_tokens=165,quality=quality,stream_id=stream,
                                trace_id=trace_id)
                             reply=sentence_clip(without_raw_links(response.text),budget=370)
