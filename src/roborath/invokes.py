@@ -1,5 +1,6 @@
 """Deterministic owner-managed shared per-stream AI invoke allowances."""
 from __future__ import annotations
+import os
 
 from dataclasses import dataclass
 import re
@@ -28,9 +29,9 @@ def parse(text: str) -> InvokeIntent | None:
     value=re.sub(r'\b(?:user|username)\s+(?=@?[a-z][a-z0-9_]{2,24}\b)','',value)
     value=re.sub(r'\s+usernames?\b','',value)
     number_words={'one':'1','two':'2','three':'3','four':'4','five':'5','six':'6','seven':'7','eight':'8','nine':'9','ten':'10'}
-    value=re.sub(r'\b(one|two|three|four|five|six|seven|eight|nine|ten)(?=\s+(?:extra\s+)?(?:invokes?|invocations?|uses?)\b)',
+    value=re.sub(r'\b(one|two|three|four|five|six|seven|eight|nine|ten)(?=\s+(?:(?:extra|new)\s+)?(?:invokes?|invocations?|uses?)\b)',
                  lambda match:number_words[match[1]],value)
-    natural=re.fullmatch(rf'(?:give|grant)\s+{_TARGETS}\s+(\d+)\s+extra\s+(?:invokes?|invocations?|uses?)',value)
+    natural=re.fullmatch(rf'(?:give|grant)\s+{_TARGETS}\s+(\d+)\s+(?:extra|new)\s+(?:invokes?|invocations?|uses?)',value)
     if natural:return InvokeIntent('add',_parse_targets(natural[1]),int(natural[2]))
     # Explicit unlimited gifts are scoped to the current stream, like numbers.
     # Titles and an optional trailing reason do not change the verified target.
@@ -175,7 +176,7 @@ class InvokeStore:
                     elif action == "set":
                         allowed, limit = 1, int(amount)
                     elif action == "add":
-                        allowed, limit = 1, (-1 if prior and int(prior[0]) < 0 else (int(prior[0]) if prior else 0) + int(amount))
+                        allowed, limit = 1, (-1 if prior and int(prior[0]) < 0 else (int(prior[0]) if prior else self.default_limit()) + int(amount))
                     else:
                         allowed, limit = 1, max(0, (int(prior[0]) if prior else int(base[0]) if base else 0) - int(amount))
                     base_limit = (-1 if action == "allow" or (base and int(base[0]) < 0)
@@ -192,6 +193,9 @@ class InvokeStore:
             self.db.rollback()
             raise
 
+    def default_limit(self):
+        return 5 if os.getenv("ROBORATH_DEFAULT_VIEWER_INVOKES") == "5" else 0
+
     def access(self, user_id: str) -> bool | None:
         """True/False for explicit shared/wildcard policy; None for legacy policy."""
         if self.owner_id and str(user_id) == self.owner_id:
@@ -203,7 +207,7 @@ class InvokeStore:
         if row is not None:
             return bool(row[0])
         wildcard = self.db.execute("SELECT allowed FROM rr_invoke_rules WHERE user_id='*'").fetchone()
-        return bool(wildcard[0]) if wildcard is not None else None
+        return bool(wildcard[0]) if wildcard is not None else (True if self.default_limit() else None)
 
     def limit(self, user_id: str, stream_id: str) -> int | None:
         if self.access(user_id) is None:
@@ -217,7 +221,7 @@ class InvokeStore:
         if scoped:return int(scoped[0])
         # A numeric allowance applies only to the named stream. Outside that
         # stream, the bridge's existing fact/research quotas apply.
-        return -1 if row and int(row[0]) < 0 else None
+        return -1 if row and int(row[0]) < 0 else (self.default_limit() or None)
 
     def reserve(self, user_id: str, message_id: str, stream_id: str) -> bool:
         uid, mid, stream = str(user_id), str(message_id), str(stream_id)
