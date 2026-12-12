@@ -12,19 +12,34 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 import unicodedata
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
 from websockets.asyncio.client import connect
-from bridge import Bridge, clean_request
+from bridge import Bridge, clean_request, DB_PATH
+from archive_pipeline import ArchivePipeline
 from access_control import requested_capability
 from twitch_auth import access_token
-from formatting import validate_final_output, utf8_clip
+from formatting import validate_final_output, sentence_clip
 from analytics import record_reply as analytics_record_reply, remove_user as analytics_remove_user
 from policy import OWNER_TWITCH_ID
+from user_profiles import SAEED_FIRST_GREETING, SAEED_RETURN_GREETING
+
+SAEED_TWITCH_ID = "643178341"
+
+
+def address_owner(answer: str) -> str:
+    """Apply the owner's requested title consistently to model and static text."""
+    title = r"(?:chairman|boss|captain|leader|comandante|arbab)"
+    # Replace vocatives only. Words such as "opposition leader" belong to the answer.
+    answer = re.sub(rf"^{title}\b(?:\s*[,!:—-]\s*|\s*$)", "", answer, flags=re.I)
+    answer = re.sub(rf",\s*{title}(?=[.!?]?(?:\s|$))", "", answer, flags=re.I)
+    return "Arbab, " + answer.strip() if answer.strip() else "Arbab"
 
 LOG = logging.getLogger("gt-twitch-irc")
 IRC_WS = "wss://irc-ws.chat.twitch.tv:443"
@@ -111,16 +126,24 @@ class IRCAdapter:
         self.token = TOKEN
         self.send_lock = asyncio.Lock()
         self.last_send = 0.0
-        self.room_id = ""
+        self.room_id = os.getenv("TWITCH_BROADCASTER_USER_ID", "")
         self.stream_cache = ("", 0.0)
         self.token_checked_until = 0.0
         self._unknown_session="uncertain-"+uuid4().hex
         self._stream_lock=asyncio.Lock()
         self._chat_tasks=set()
+        self._archive_tasks=set()
+        self._next_archive_retry=0.0
         self._disconnect_at=None
         self.bridge.twitch_reply = self.reply
         self.bridge.stream_id = self.stream_id
         self.bridge.lookup_twitch_login = self.lookup_login
+        self.archive_dir=Path(os.getenv("ROBORATH_ARCHIVE_DIR",str(Path(DB_PATH).parent/"archives")))
+        self.archive=ArchivePipeline(self.bridge.db,self.archive_dir)
+        self.bridge.db.execute(
+            """CREATE TABLE IF NOT EXISTS rr_profile_greetings
+               (twitch_user_id TEXT PRIMARY KEY, first_sent_utc TEXT NOT NULL)""")
+        self.bridge.db.commit()
 
     async def validate_token(self):
         if TOKEN_FILE:
@@ -171,16 +194,27 @@ class IRCAdapter:
                                  "Authorization": "Bearer " + self.token})
                     r.raise_for_status()
                     streams = r.json().get("data", [])
+                    active_id = str(streams[0]["id"]) if streams else ""
+                    # The process may have been offline when a broadcast ended.
+                    for (closed_id,) in self.bridge.db.execute(
+                        "SELECT stream_id FROM transcript_sessions WHERE stream_started_utc IS NOT NULL "
+                        "AND stream_ended_utc IS NULL AND stream_id != ? AND broadcaster_id=?",
+                        (active_id, self.room_id),
+                    ).fetchall():
+                        self._queue_archive(closed_id)
                     if streams:
                         details=streams[0]
                         identity = str(details["id"])
                         started=details.get("started_at")
+                        previous=self.bridge.live_stream
                         self.bridge.live_stream={"id":identity,"started_at":started}
                         self.bridge.live_verified_until=time.monotonic()+60
                         self.bridge.theme.observe(identity,True)
                         self.bridge.transcript.observe_stream(identity,self.room_id,started)
                         if started:
                             self.bridge.notifications.start_stream(identity,datetime.fromisoformat(started.replace("Z","+00:00")))
+                        if not previous or previous.get("id")!=identity:
+                            await self.bridge.on_stream_started(identity,started)
                         self.stream_cache = (identity, time.monotonic() + 60)
                         return identity
                     if self.bridge.live_stream:
@@ -200,6 +234,45 @@ class IRCAdapter:
         identity = self._unknown_session
         self.stream_cache = (identity, time.monotonic() + 15)
         return identity
+
+    def _queue_archive(self, stream_id):
+        """Persist the batch before sending it to a separate-thread worker."""
+        sid = str(stream_id)
+        self.archive.queue(sid)
+        with self.bridge.db:
+            self.bridge.db.execute(
+                "UPDATE transcript_sessions SET stream_ended_utc=last_observed_utc "
+                "WHERE stream_id=? AND stream_ended_utc IS NULL", (sid,))
+        self._poll_archives()
+
+    def _poll_archives(self):
+        if self._archive_tasks or time.monotonic() < self._next_archive_retry:
+            return
+        row = self.bridge.db.execute(
+            "SELECT stream_id FROM transcript_archive_runs WHERE status IN ('pending','running','exported') "
+            "ORDER BY updated_utc LIMIT 1").fetchone()
+        if row:
+            task = asyncio.create_task(asyncio.to_thread(self._process_archive, row[0]))
+            self._archive_tasks.add(task)
+            task.add_done_callback(self._archive_done)
+
+    def _process_archive(self, stream_id):
+        # SQLite connections are thread-affine; use a worker-owned connection.
+        db=sqlite3.connect(DB_PATH,timeout=30)
+        try:
+            pipeline=ArchivePipeline(db,self.archive_dir)
+            return pipeline.finish(stream_id)
+        finally:
+            db.close()
+
+    def _archive_done(self, task):
+        self._archive_tasks.discard(task)
+        self._next_archive_retry = time.monotonic() + 60
+        try:
+            if not task.result():
+                LOG.warning("Local stream archive did not complete; pending job will retry")
+        except Exception as exc:
+            LOG.warning("Local stream archive worker failed (%s); pending job will retry",type(exc).__name__)
 
     async def lookup_login(self,login:str)->tuple[str,str]:
         """Resolve public Twitch login via Helix, returning immutable user ID.
@@ -237,19 +310,30 @@ class IRCAdapter:
         recipient=None
         if message_id:
             row = self.bridge.db.execute(
-                "SELECT twitch_login,twitch_user_id,stream_id FROM chat_events WHERE message_id=?",
+                "SELECT twitch_login,twitch_user_id,stream_id,request_text FROM chat_events WHERE message_id=?",
                 (message_id,)).fetchone()
             login = row[0] if row else self.bridge._privacy_replies.get(message_id,("",""))[1]
             recipient=row
         answer=sanitize_public_reply(answer,login)
-        if recipient and recipient[1]==OWNER_TWITCH_ID and not re.search(r"\b(?:Chairman|Boss|Captain|Leader|Comandante)\b",answer,re.I):
-            answer="Boss, "+answer
-        if not THREADED_REPLIES and re.fullmatch(r"[a-z0-9_]{3,25}",login or "",re.I):
-            answer="@"+login+" "+answer
-        answer=utf8_clip(answer,420)
-        if not answer:
-            return
         async with self.send_lock:
+            first_saeed_greeting = False
+            profile_prefix = ""
+            if recipient and recipient[1] == OWNER_TWITCH_ID:
+                profile_prefix = "Arbab,"
+                answer = address_owner(answer).removeprefix("Arbab").lstrip(", ")
+            elif (recipient and recipient[1] == SAEED_TWITCH_ID and
+                  re.match(r"(?i)^\s*!rr(?:\s|$)", recipient[3] or "")):
+                sent = self.bridge.db.execute(
+                    "SELECT 1 FROM rr_profile_greetings WHERE twitch_user_id=?",
+                    (SAEED_TWITCH_ID,)).fetchone()
+                first_saeed_greeting = sent is None
+                profile_prefix = SAEED_FIRST_GREETING if first_saeed_greeting else SAEED_RETURN_GREETING
+            if not THREADED_REPLIES and re.fullmatch(r"[a-z0-9_]{3,25}",login or "",re.I):
+                profile_prefix=("@"+login+" "+profile_prefix).strip()
+            prefix=profile_prefix+" " if profile_prefix else ""
+            answer=prefix+sentence_clip(answer,420-len(prefix.encode()))
+            if not answer:
+                return
             remaining = MIN_REPLY_INTERVAL - (time.monotonic() - self.last_send)
             if remaining > 0:
                 await asyncio.sleep(remaining)
@@ -260,6 +344,12 @@ class IRCAdapter:
             tag = "@reply-parent-msg-id=" + reference + " " if reference and THREADED_REPLIES else ""
             await self.ws.send(tag + "PRIVMSG #" + CHANNEL + " :" + answer + "\r\n")
             self.last_send = time.monotonic()
+            if first_saeed_greeting:
+                # IRC confirms local socket acceptance only, not Twitch delivery.
+                self.bridge.db.execute(
+                    "INSERT OR IGNORE INTO rr_profile_greetings(twitch_user_id,first_sent_utc) VALUES(?,?)",
+                    (SAEED_TWITCH_ID, datetime.now(timezone.utc).isoformat()))
+                self.bridge.db.commit()
             import hashlib
             reply_key=(message_id or "scheduled")+":"+hashlib.sha256(answer.encode()).hexdigest()[:16]
             if recipient and not self.bridge.transcript.is_opted_out(recipient[1]):
@@ -286,6 +376,7 @@ class IRCAdapter:
         while self.ws:
             try:
                 self.bridge.prune()
+                self._poll_archives()
                 stream=await self.stream_id()
                 strict=os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE","false").lower()=="true"
                 live=bool(self.bridge.live_stream and time.monotonic()<self.bridge.live_verified_until)
@@ -320,6 +411,9 @@ class IRCAdapter:
             await asyncio.sleep(10)
 
     async def run(self):
+        # Recover archives left pending/running by a previous process, without
+        # delaying the live IRC connection.
+        self._poll_archives()
         while True:
             try:
                 await self.validate_token()
@@ -374,7 +468,12 @@ class IRCAdapter:
                 if "You are permanently banned" in line:
                                 raise PermissionError("Account banned from channel")
                 if " PRIVMSG #" not in line:
-                    if " CLEARMSG #" in line and line.startswith("@"):
+                    if " ROOMSTATE #" + CHANNEL in line and line.startswith("@"):
+                        room = parse_tags(line[1:].split(" ", 1)[0]).get("room-id", "")
+                        if room.isdigit() and room != self.room_id:
+                            self.room_id = room
+                            self.stream_cache = ("", 0.0)
+                    elif " CLEARMSG #" in line and line.startswith("@"):
                         tags=parse_tags(line[1:].split(" ",1)[0])
                         mid=tags.get("target-msg-id")
                         if mid:
@@ -443,6 +542,7 @@ async def main():
         raise SystemExit("Invalid TWITCH_IRC_NICK")
     if not re.fullmatch(r"[a-z0-9_]{3,25}", CHANNEL):
         raise SystemExit("Invalid TWITCH_CHANNEL_LOGIN")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     adapter = IRCAdapter()
     try:

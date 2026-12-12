@@ -12,6 +12,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from archive_pipeline import initialize as initialize_archives, invalidate_archives
 
 RETENTION_DAYS = 30
 MAX_QUERY_CHARS = 256
@@ -87,6 +88,7 @@ def initialize(db: sqlite3.Connection) -> None:
       FOREIGN KEY(stream_id) REFERENCES transcript_sessions(stream_id),
       UNIQUE(stream_id,window_start_utc,window_end_utc)
     )""")
+    initialize_archives(db)
     # External-content FTS complicates privacy deletion and migration. A regular
     # FTS table lets each deletion transaction explicitly remove its index row.
     try:
@@ -209,6 +211,7 @@ class TranscriptStore:
                                 (str(message_id), stream))
                 self.db.execute("DELETE FROM transcript_summaries WHERE stream_id=? AND window_start_utc<=? AND window_end_utc>=?",
                                 (stream, when, when))
+            invalidate_archives(self.db, {row[0] for row in rows})
             self._refresh_sessions({row[0] for row in rows})
         return len(rows)
 
@@ -226,6 +229,7 @@ class TranscriptStore:
             self.db.execute("DELETE FROM transcript_messages WHERE twitch_user_id=?", (user,))
             for stream in streams:
                 self.db.execute("DELETE FROM transcript_summaries WHERE stream_id=?", (stream,))
+            invalidate_archives(self.db, streams)
             self._refresh_sessions(streams)
         return streams
 
@@ -237,6 +241,7 @@ class TranscriptStore:
             self.db.execute("DELETE FROM transcript_fts WHERE stream_id=?", (sid,))
             self.db.execute("DELETE FROM transcript_messages WHERE stream_id=?", (sid,))
             self.db.execute("DELETE FROM transcript_summaries WHERE stream_id=?", (sid,))
+            invalidate_archives(self.db, {sid})
             self.db.execute("DELETE FROM transcript_gaps WHERE stream_id=?", (sid,))
             self.db.execute("DELETE FROM transcript_sessions WHERE stream_id=?", (sid,))
         return count
@@ -253,6 +258,7 @@ class TranscriptStore:
             for stream, when in rows:
                 self.db.execute("DELETE FROM transcript_summaries WHERE stream_id=? AND window_start_utc<=? AND window_end_utc>=?",
                                 (stream, when, when))
+            invalidate_archives(self.db, {row[0] for row in rows})
             self._refresh_sessions({row[0] for row in rows})
         return len(rows)
 
@@ -278,6 +284,7 @@ class TranscriptStore:
             # Expire a summary if any of its supporting message window is old.
             self.db.execute("DELETE FROM transcript_summaries WHERE window_start_utc<?", (cutoff,))
             self.db.execute("DELETE FROM transcript_gaps WHERE end_utc IS NOT NULL AND end_utc<?", (cutoff,))
+            invalidate_archives(self.db, streams)
             self._refresh_sessions(streams)
         return len(expired)
 

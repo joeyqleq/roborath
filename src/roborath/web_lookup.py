@@ -19,7 +19,19 @@ import httpx
 LIVE_HINT = re.compile(
     r"\b(weather|temperature|forecast|right now|currently|today|tonight|"
     r"latest|breaking|news|recent|up.to.date|web search|look up|lookup|"
-    r"search for|search the web|what happened|who won|202[5-9])\b", re.I)
+    r"search for|search the web|what happened|what is happening|what's happening|"
+    r"who won|any updates?|has anything changed|current status|and now|"
+    r"what about (?:him|her|them|that|it) now|202[5-9])\b", re.I)
+MUTABLE_ENTITY = re.compile(
+    r"\b(?:israel|israeli|netanyahu|bibi|eisenkot|eizenkot|bennett|lapid|trump|"
+    r"hegseth|gaza|lebanon|hezbollah|hamas|iran|palestine|palestinian|ukraine|"
+    r"russia|china|president|prime minister|parliament|government|election|court)\b", re.I)
+MUTABLE_QUESTION = re.compile(
+    r"\b(?:who|what|when|where|which|how many|how much|is|are|was|were|did|does|"
+    r"has|have|won|lose|resign|appoint|vote|swear|strike|attack|invade|rule)\b", re.I)
+NONFACTUAL_STYLE = re.compile(
+    r"\b(?:tell me a joke|make (?:fun|a joke)|roast|satire|pun|poem|write a|"
+    r"do you think|what's your opinion|your take|hardon|fuck|fucks|sex)\b", re.I)
 WEATHER = re.compile(r"\b(?:weather|temperature|forecast)\b", re.I)
 LOCATION = re.compile(
     r"\b(?:in|for|at|around|near)\s+([\w .,'-]{2,90}?)"
@@ -48,7 +60,10 @@ WMO = {
 
 
 def needs_lookup(question: str) -> bool:
-    return bool(LIVE_HINT.search(question))
+    if LIVE_HINT.search(question):
+        return True
+    return bool(MUTABLE_ENTITY.search(question) and MUTABLE_QUESTION.search(question)
+                and not NONFACTUAL_STYLE.search(question))
 
 
 def _bing_rss(query: str) -> list[dict[str, str]]:

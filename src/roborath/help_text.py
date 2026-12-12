@@ -7,7 +7,7 @@ import re
 PAGES = {
     1: "Help 1/4 | Use !rr for everything: !rr latest Israel news; !rr verify this quote; !rr research competing sources; !rr tell me a joke; !rr ascii a cat. Topics: !rr help stats or permissions. Next: !rr help 2.",
     2: "Help 2/4 | Mario: !rr mario status, on, off, reset, roster, next, scores or leaderboard. Report a first-place finish with !rr win joey. Two matching voters confirm it. Topic: !rr help mario. Next: !rr help 3.",
-    3: "Help 3/4 | Stats: !rr how many words did user alice say? !rr leaderboard by characters. Reminders: !rr remind 20m stretch. Privacy: !privacy; !optout deletes your data; !optin resumes capture. Topics: !rr help memory or alerts. Next: !rr help 4.",
+    3: "Help 3/4 | Stats: !rr how many words have I said? !rr leaderboard by characters. Reminders: !rr remind 20m stretch. Privacy: !privacy; !optout deletes your data; !optin resumes capture. Topics: !rr help memory or alerts. Next: !rr help 4.",
     4: "Help 4/4 | Owner English: give invoke permissions to all = five more each this stream; give to alice = five more; give alice 3 invokes = three more. Global turn off excludes Joeyleq. Show access; !rr status. Stop talking; resume talking. Topic: !rr help admin.",
 }
 
@@ -27,10 +27,10 @@ TOPICS = {
     "status": "Owner: !rr status shows state, stream, model and invoke usage. Show access lists allowed/denied users; show access 2 gets page 2. These reports and resume talking remain available during silence. Global turn off always excludes Joeyleq.",
     "stats": "!rr how many words did user alice say? !rr how many characters did user alice write? !rr when did user alice first speak? Counts exclude username mentions; characters exclude whitespace. First speech is not join/watch time. Captured chat only.",
     "leaderboard": "!rr who here has spoken the most? ranks by words. !rr leaderboard by messages or !rr leaderboard by characters selects other rankings. Up to four chatters; current stream, retained received chat. RoboRath is excluded.",
-    "memory": "Received public chat is saved for 30 days, independent of browser refreshes. !ask what did user alice say three hours ago? Missing/disconnected or deleted messages cannot be recovered. Owner notes: !rr remember music => Our favourite band is System of a Down; !rr forget music.",
+    "memory": "RoboRath keeps received public chat for up to 30 days. Ask for your own counts with !rr how many words have I said? Joeyleq and designated readers can ask !rr what did alice say three hours ago? Gaps and deletions affect coverage.",
     "news": "!rr latest Israel news retrieves dated publisher summaries with a source. !rr latest world news also works. Coverage may be incomplete; no matching recent report means unavailable, not no event. RSS summaries are publisher reports, not independent proof.",
     "theme": "Owner: !rr theme status shows the temporary topic theme; !rr theme off stops it. The current Hegseth theme lasts three verified streams, including the activation stream. Comments are capped and respect mute/global-off.",
-    "trends": "Google Trends and keyword-volume data are not connected yet. RoboRath cannot currently confirm whether a username was searched in Israel. Missing Trends data does not prove zero searches. Owner setup requires authorized provider access.",
+    "trends": 'Trends: !rr has my username been searched for in Israel in the last 60 days? Or !rr was Martin Crank searched for in Finland in the last 30 days? Uses relative Trends interest, not people or exact search counts.',
 }
 
 

@@ -1,4 +1,8 @@
-# Israel keyword data — setup options
+# Israel keyword search
+
+The Twitch relay supports a SerpApi Trends time-series lookup. See the December integration section below for the current command. The November setup notes describe the earlier deployment and alternative providers.
+
+## November 10 setup notes
 
 Verified against provider documentation on 2026-11-10. No Google Trends, keyword-volume account or credentials are configured in RoboRath; the new help topic says so. Ordinary search/news retrieval is separate from Trends and Keyword Planner.
 
@@ -53,3 +57,10 @@ Primary references: [Cloud project/setup and API cost](https://developers.google
 Objective: Dated username search-interest lookup with sender default, explicit username override and any supported country.
 Decision: Trends best fits date-based interest; Ads OAuth only provides Keyword Planner monthly metrics, not Trends access. No provider credentials or integration configured.
 Next: User tests representative term in free Trends UI/applies for official alpha; if monthly Ads data also wanted, provide private OAuth client JSON path, project ID/access level, Ads customer ID, then perform local consent. Never claim a suppressed zero is no searches. Mem0 connector requires reauthentication.
+
+
+## SerpApi lookup behavior
+
+The RoboRath adapter supports explicit questions about Google Trends, such as “has my username been searched for in Israel in the last 60 days?” It uses the authenticated sender's Twitch login only for self-reference. A quoted or explicit name takes priority. Israel and 60 days are defaults; supported country codes and date ranges are passed to SerpApi. Set `SERPAPI_API_KEY` privately in the runtime environment to enable the request.
+
+The adapter uses one `google_trends` `TIMESERIES` query. A positive relative-interest point returns “Yes, reportable signal”; observed zero values return “No reportable signal.” Missing series and provider errors return an insufficient/unavailable result. Suppressed low-volume terms do not establish that nobody searched, and Trends cannot identify searchers or demonstrate surveillance. Each explicit lookup consumes a SerpApi request. SerpApi documents up to 5 queries for time series, custom date ranges, geographic codes, and possible low-volume suppression. [SerpApi Google Trends API](https://serpapi.com/google-trends-api)

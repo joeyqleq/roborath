@@ -106,14 +106,14 @@ Check the deployed commit and process, then owner-only QA flag and global mute. 
 
 Verified owner may use these directly or after `!ask`:
 
-- `allow alice` / `allow alice and bob` / `allow alice, bob, carol`: give each named user two additional shared AI invokes for the current stream.
+- `allow alice` / `allow alice and bob` / `allow alice, bob, carol`: give each named user five additional shared AI invokes for the current stream.
 - `give alice 3 invokes`: give three additional shared AI invokes for the current stream.
 - `give alice unlimited invokes for this stream`: remove the per-user shared invoke cap for the current stream. `give alice unlimited invokes` and `give unlimited invokes to alice and bob` also work. The owner alone may issue this; global off, mute, cooldowns and provider spending limits remain effective. `set alice to 3 invokes` restores a total cap; `remove alice` revokes access. It does not carry unlimited use into the next stream.
 - `add 2 invokes to alice and bob`: increase each allowance by 2.
 - `remove 1 invoke from alice`: lower the current stream allowance by 1.
 - `allow everyone 2 invokes`: shared per-viewer allowance of 2 in this stream. Individual explicit rules take precedence.
 - `remove alice and bob` / `take away alice access`: deny these users even if global access is enabled.
-- `global allow`: give everyone two additional shared invokes; explicit individual denials remain.
+- `global allow`: give everyone five additional shared invokes; explicit individual denials remain.
 - `global turn off` / `remove everyone`: block all non-owner invocations, including previously granted testers. Owner administration remains available. `stop talking` is the separate full silence command.
 
 Gifted invokes cover conversation, search, fact and research together; help and controls do not spend them. Backend failures return reserved allowance. Numbers apply to the current stream; access persists afterward with normal per-feature limits (conversation has its normal cooldown). Owner and streamer are exempt from numeric quotas, but explicit/global access denial still blocks the streamer. Global off must be reversed with global allow. All target usernames resolve through Twitch before any member of a bulk grant changes. Unrecognized permission requests return a deterministic error instead of passing to the model.
@@ -126,11 +126,9 @@ Temporary theme authorized 2026-11-10: Hegseth/Trump/war accountability, current
 - `show access`, `!rr access status`, or `!ask who is currently allowed to use you?`: paginated access report. `show access 2` selects page 2.
 - Global off always excludes Joeyleq. While `stop talking` suppresses ordinary replies, owner status/access reports and resume remain available.
 - `!rr remember music => Our favourite band is System of a Down`: save owner-taught topic context for up to 30 days. `!rr forget music` deletes it. These are preferences/context, not verified evidence or permission changes. The exact topic word selects notes for later conversation; the reserved `chat_style` topic applies generally to conversations. It also expires after 30 days and can be deleted with `!rr forget chat_style`. No model weights change.
-- `!ask latest Israel news`: fetch recent BBC/Al Jazeera RSS summaries on demand, cached for five minutes, limited to reports published in the last 48 hours. Reply attributes publisher/date and links a report. RSS is publisher reporting, not independent confirmation; this does not guarantee complete breaking-news coverage or full-article access.
+- `!ask latest Israel news`: fetch recent publisher RSS summaries, preferring Al Jazeera on demand, cached for five minutes, limited to reports published in the last 48 hours. Reply attributes publisher/date and links a report. RSS is publisher reporting, not independent confirmation; this does not guarantee complete breaking-news coverage or full-article access.
 
 The specialist relay now requests a compact final body with one fact source or up to two research sources. The Twitch gateway formats, shortens and clips; there is no second model summarizing the specialist reply.
-
-## Natural owner wording — default two
 
 ## One ask entry point and leaderboards
 
@@ -138,7 +136,7 @@ Use `!ask` for ordinary conversation, statistics, current lookup, verification o
 
 Examples: `!ask who here has spoken the most?` ranks retained current-stream chat by words; `!ask leaderboard by characters` or `!ask leaderboard by messages` selects other counters. Results include up to four people, exclude RoboRath and obey opt-out/deletion. Rankings concern captured writers, not current viewers or watch time. Individual statistics include characters excluding whitespace and username mentions, total words/messages and first captured speech time.
 
-`give permissions to everyone`, `!ask global allow all users to invoke commands`, `ask, give permissions to everyone`, `give permissions to saeedmsr`, `give to saeedmsr`, and `give alice and bob permissions` are supported. No prefix is required for verified owner access controls. An unnumbered grant gives **two additional** shared invokes per person in the current stream. `give alice 3 invokes` gives three more; repeating a gift tops up the allowance. `set alice to 3 invokes` explicitly sets the total cap, including uses already spent. `add` remains a compatibility alias but is not required. Exact Twitch login resolution is required; display-name guesses are never used. A single username that fails lookup leaves the entire bulk grant unchanged.
+`give permissions to everyone`, `!ask global allow all users to invoke commands`, `ask, give permissions to everyone`, `give permissions to saeedmsr`, `give to saeedmsr`, and `give alice and bob permissions` are supported. No prefix is required for verified owner access controls. An unnumbered grant gives **five additional** shared invokes per person in the current stream. `give alice 3 invokes` gives three more; repeating a gift tops up the allowance. `set alice to 3 invokes` explicitly sets the total cap, including uses already spent. `add` remains a compatibility alias but is not required. Exact Twitch login resolution is required; display-name guesses are never used. A single username that fails lookup leaves the entire bulk grant unchanged.
 
 
 ## Operator-armed one-time replies
@@ -148,3 +146,9 @@ The protected operator interface `Notifications.arm_once` can arm a bounded scri
 ## December restoration: unified invocation
 
 `!rr your question` is the primary conversation entry point; previous `!ask` aliases remain available. `!rr ascii a cat` asks for compact text art, with rows represented on one Twitch line. Owner commands and utility subcommands retain priority. The verified owner may grant five shared invokes each by saying `give permissions to everyone` or `give alice access`; an explicit number overrides the default. These are additional invokes for the current stream, not a blanket public-access grant. The owner retains administrative control and global-off exemptions.
+
+## Chat profiles and historical access
+
+RoboRath addresses joeyleq as Arbab. SaeedMSR's first successful socket send in response to `!rr` starts with “هلا والله بشيخنا. طال عمرك يا غالي!” and later replies start with “يا أخي”. The relay keys personalized greetings to the Twitch user ID. A display name inside a message cannot activate them.
+
+Use `!rr how many words have I said?` for your own totals or `!rr leaderboard by characters` for the stream ranking. For older conversations, the operator can use `!rr summarize our entire chat so far`. Additional archive readers must have their verified numeric Twitch IDs in `ROBORATH_HISTORY_ALLOWED_USER_IDS`. Giving someone invokes does not give them archive access.

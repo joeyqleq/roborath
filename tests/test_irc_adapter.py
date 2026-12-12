@@ -14,9 +14,27 @@ with tempfile.TemporaryDirectory() as tmp:
     old_db_path=bridge_module.DB_PATH
     bridge_module.DB_PATH=os.environ["GT_TWITCH_DB"]
     import irc_adapter as ia
-    old_nick,old_channel,old_test=ia.NICK,ia.CHANNEL,ia.OWNER_ONLY_TEST
+    old_nick,old_channel,old_test,old_interval=ia.NICK,ia.CHANNEL,ia.OWNER_ONLY_TEST,ia.MIN_REPLY_INTERVAL
     ia.NICK,ia.CHANNEL,ia.OWNER_ONLY_TEST="greenbot","examplechannel",False
-    from irc_adapter import IRCAdapter, parse_tags, parse_privmsg, sanitize_public_reply
+    ia.MIN_REPLY_INTERVAL=0
+    from irc_adapter import IRCAdapter, parse_tags, parse_privmsg, sanitize_public_reply, address_owner
+    from user_profiles import profile_prompt, public_profile_reference, SAEED_FIRST_GREETING, SAEED_RETURN_GREETING
+    assert address_owner("The opposition leader won.") == "Arbab, The opposition leader won."
+    assert address_owner("Captain, that's done.") == "Arbab, that's done."
+    assert address_owner("That's done, Boss.") == "Arbab, That's done."
+    assert "private" in profile_prompt("643178341")
+    assert profile_prompt("unknown") == ""
+    assert "friendly regular" in public_profile_reference("do you know Saeed?")
+    assert "private" not in public_profile_reference("who is Saeed?")
+    assert "benchmarks" in public_profile_reference("Martin Crank")
+    assert "benchmarks" in public_profile_reference("Martin_Crank")
+    assert "fiction" in public_profile_reference("Juche Gang")
+    assert "fiction" in public_profile_reference("juchegang")
+    assert "house" in public_profile_reference("Thugbone")
+    assert "house" in profile_prompt("1381176361")
+    assert profile_prompt("86065753") == ""
+    assert profile_prompt("205155634") == ""
+    assert "fictional" in profile_prompt("1518967046")
     text=sanitize_public_reply("Hey @viewer! @viewer ready for Mario? #MK8DX 🏁 🎮", "viewer")
     assert "@viewer" not in text
     assert "#MK8DX" not in text and "🏁" not in text and "🎮" not in text
@@ -58,6 +76,33 @@ with tempfile.TemporaryDirectory() as tmp:
         sent=bridge.ws.sent[-1]
         assert sent.count("@viewer")==1,sent
         assert "#MK8DX" not in sent and "🏁" not in sent
+        for message_id, user_id, login in (
+            ("saeed-first", "643178341", "saeedmsr"),
+            ("saeed-second", "643178341", "saeedmsr"),
+            ("saeed-unaddressed", "643178341", "saeedmsr"),
+            ("owner-title", "1414798445", "joeyleq"),
+        ):
+            request = "hello everyone" if message_id == "saeed-unaddressed" else "!rr hello"
+            bridge.bridge.db.execute(
+                "INSERT INTO chat_events(message_id,stream_id,twitch_user_id,twitch_login,created_utc,request_text) "
+                "VALUES (?,?,?,?,'2026-11-09T12:00:00Z',?)",
+                (message_id, "stream", user_id, login, request))
+        bridge.bridge.access.change("1414798445", "fixture-saeed-grant", "643178341",
+                                     "saeedmsr", "conversation", True)
+        bridge.bridge.db.commit()
+        await bridge.reply("Good to see you.", "saeed-first")
+        assert SAEED_FIRST_GREETING in bridge.ws.sent[-1]
+        await bridge.reply("How's it going?", "saeed-second")
+        assert SAEED_RETURN_GREETING in bridge.ws.sent[-1]
+        assert SAEED_FIRST_GREETING not in bridge.ws.sent[-1]
+        bridge.bridge._owner_admin_replies.add("saeed-unaddressed")
+        await bridge.reply("A general channel notice.", "saeed-unaddressed")
+        assert SAEED_FIRST_GREETING not in bridge.ws.sent[-1]
+        assert SAEED_RETURN_GREETING not in bridge.ws.sent[-1]
+        await bridge.reply("Boss, here's the answer.", "owner-title")
+        assert "Arbab," in bridge.ws.sent[-1] and "Boss" not in bridge.ws.sent[-1]
+        assert bridge.bridge.db.execute(
+            "SELECT COUNT(*) FROM rr_profile_greetings WHERE twitch_user_id='643178341'").fetchone()[0] == 1
         bridge.room_id = ""
         assert (await bridge.stream_id()).startswith("uncertain-")
         await bridge.bridge.http.aclose()
@@ -66,5 +111,5 @@ with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(test())
     finally:
         bridge_module.DB_PATH=old_db_path
-        ia.NICK,ia.CHANNEL,ia.OWNER_ONLY_TEST=old_nick,old_channel,old_test
+        ia.NICK,ia.CHANNEL,ia.OWNER_ONLY_TEST,ia.MIN_REPLY_INTERVAL=old_nick,old_channel,old_test,old_interval
 print("PASS: IRC tags, message parsing, chat replies, stream fallback")

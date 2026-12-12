@@ -250,6 +250,54 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.bot.transcript.delete_message('second-long-ago')
         self.assertIn('1 captured messages, 3 words',self.bot.transcript.activity_question('stream-one','how many words did viewerx say?'))
 
+    async def test_historical_archive_queries_are_private_by_verified_id(self):
+        old=datetime.now(timezone.utc)-timedelta(hours=3)
+        self.bot.transcript.record('stream-one','private-old',VIEWER,'viewerx','private historical phrase',old)
+        self.assertNotIn('private historical phrase',self.bot.shared_chat_context('stream-one','historical phrase','new',VIEWER))
+        self.assertIn('private historical phrase',self.bot.shared_chat_context('stream-one','historical phrase','new',OWNER))
+        self.bot.access.invokes.apply(OWNER,'history-test',[VIEWER],'set',4,'stream-one')
+        self.adapter.last_send=-1e6
+        await self.bot.on_chat(self.event('private-count','!ask how many words did user viewerx say since the beginning?',VIEWER))
+        self.assertIn("Fuck off, it's none of your business.",self.frames[-1])
+        self.assertNotIn('private historical phrase',self.frames[-1])
+
+    async def test_recap_synonym_requires_archive_access(self):
+        self.bot.access.invokes.apply(OWNER,'recap-grant',[VIEWER],'set',4,'stream-one')
+        await self.bot.on_chat(self.event('recap-denied','!rr recap our conversation',VIEWER))
+        self.assertIn("none of your business",self.frames[-1])
+
+    async def test_explicit_history_allowlist_uses_twitch_user_ids(self):
+        with patch.dict(os.environ,{'ROBORATH_HISTORY_ALLOWED_USER_IDS':'777001,777002'}):
+            self.assertTrue(self.bot.history_access_allowed('777001'))
+            self.assertFalse(self.bot.history_access_allowed('viewerx'))
+            self.assertTrue(self.bot.history_access_allowed(OWNER))
+
+    async def test_owner_stream_summary_samples_five_hours_and_uses_requested_style(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        start=datetime.now(timezone.utc)-timedelta(hours=5)
+        for index in range(6):
+            self.bot.transcript.record('stream-one',f'summary-{index}',VIEWER,'viewerx',
+                f'important discussion topic {index}',start+timedelta(hours=index))
+        fake=SimpleNamespace(complete=AsyncMock(return_value=SimpleNamespace(text='Honey, the chat turned that topic into a proper dramatic saga.')))
+        self.bot.router=fake
+        request='!rr summarize our entire chat so far, say it like a drag queen'
+        await self.bot.on_chat(self.event('summary-request',request,OWNER))
+        self.assertIn('Honey',self.frames[-1])
+        self.assertIn('drag queen',fake.complete.call_args.args[0])
+        sources=fake.complete.call_args.kwargs['sources']
+        self.assertIn('important discussion topic 0',sources)
+        self.assertIn('important discussion topic 5',sources)
+        self.assertNotIn(request,sources)
+
+    async def test_ordinary_viewer_does_not_receive_older_chat_in_context(self):
+        old=datetime.now(timezone.utc)-timedelta(hours=4)
+        self.bot.transcript.record('stream-one','old-topic',VIEWER,'viewerx','old confidential-looking topic',old)
+        self.bot.transcript.record('stream-one','recent-topic',VIEWER,'viewerx','recent visible topic')
+        context=self.bot.shared_chat_context('stream-one','topic','new',VIEWER)
+        self.assertNotIn('old confidential-looking topic',context)
+        self.assertIn('recent visible topic',context)
+
     async def test_unified_ask_fact_runs_specialist_once(self):
         os.environ['ROBORATH_FACT_RELAY_ENABLED']='true'
         calls=[]

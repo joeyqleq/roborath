@@ -13,12 +13,15 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 import httpx
+from user_profiles import profile_prompt, public_profile_reference
+from theme import transition_context
 from prompts import CONVERSATION, MARIO, RESEARCH, ADMIN, OWNER_VOICE
 from policy import OWNER_TWITCH_ID
 from formatting import UnsafeModelOutput, validate_final_output
@@ -83,6 +86,24 @@ def classify(message: str, command: str = "chat") -> str:
 def requires_evidence(tier: str) -> bool:
     return tier == "research"
 
+
+def _failure_category(exc: Exception) -> tuple[str, int | None]:
+    """Return safe diagnostic fields without exposing provider error bodies."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return "http_status", status
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "timeout", None
+    if isinstance(exc, httpx.ConnectError):
+        return "connection", None
+    if isinstance(exc, UnsafeModelOutput):
+        return "unsafe_output", None
+    if isinstance(exc, (KeyError, ValueError, TypeError, IndexError)):
+        return "invalid_response", None
+    if isinstance(exc, httpx.HTTPError):
+        return "http_error", None
+    return "provider_error", None
+
 def authorize(tier: str, actor_id: str="", owner_id: str="", origin: str="twitch"):
     if tier=="admin" and not (origin=="mattermost" and owner_id and actor_id==owner_id):
         raise PermissionError("Admin inference requires authenticated Mattermost owner")
@@ -113,7 +134,8 @@ class Ledger:
         self.db.execute("CREATE INDEX IF NOT EXISTS spend_window ON spend(provider,window,status)")
         columns={row[1] for row in self.db.execute("PRAGMA table_info(spend)")}
         for name,kind in (("stream_id","TEXT"),("model","TEXT"),("input_tokens","INTEGER"),
-                ("output_tokens","INTEGER"),("latency_ms","INTEGER"),("outcome","TEXT")):
+                ("output_tokens","INTEGER"),("latency_ms","INTEGER"),("outcome","TEXT"),
+                ("trace_id","TEXT")):
             if name not in columns:self.db.execute("ALTER TABLE spend ADD COLUMN "+name+" "+kind)
 
     @staticmethod
@@ -127,7 +149,7 @@ class Ledger:
             CASE WHEN status='complete' THEN actual_usd ELSE reserved_usd END),0)
             FROM spend WHERE provider=? AND window=? AND status!='refunded'""",(provider,w)).fetchone()[0]
 
-    def reserve(self, request_id,provider,maximum,stream_id=""):
+    def reserve(self, request_id,provider,maximum,stream_id="",trace_id=""):
         if provider not in BUDGET or not 0<maximum<=1.0:
             return False
         self.db.execute("BEGIN IMMEDIATE")
@@ -142,8 +164,8 @@ class Ledger:
             stream=self.db.execute("SELECT COALESCE(SUM("+amount+"),0) FROM spend WHERE stream_id=? AND status!='refunded'",(stream_id,)).fetchone()[0] if stream_id else 0
             if daily+maximum>self.daily_cap or (stream_id and stream+maximum>self.stream_cap):
                 self.db.rollback();return False
-            self.db.execute("INSERT INTO spend(request_id,provider,window,reserved_usd,actual_usd,status,created_utc,stream_id) VALUES (?,?,?,?,?,?,?,?)",
-                (request_id,provider,self.window(provider),maximum,None,"reserved",dt.datetime.now(dt.timezone.utc).isoformat(),stream_id))
+            self.db.execute("INSERT INTO spend(request_id,provider,window,reserved_usd,actual_usd,status,created_utc,stream_id,trace_id) VALUES (?,?,?,?,?,?,?,?,?)",
+                (request_id,provider,self.window(provider),maximum,None,"reserved",dt.datetime.now(dt.timezone.utc).isoformat(),stream_id,trace_id or None))
             self.db.commit()
             return True
         except Exception:
@@ -218,7 +240,7 @@ class Router:
     async def complete(self,prompt:str,tier="chat",sources:str="",actor_id="",owner_id="",origin="twitch",
                        max_tokens:int=180,quality="fast",
                        actor_login:str="",actor_role:str="viewer",
-                       conversation_context:str="",stream_id:str="") -> Response:
+                       conversation_context:str="",stream_id:str="",trace_id:str="") -> Response:
         authorize(tier,actor_id,owner_id,origin)
         if len(prompt)>14000 or not prompt.strip():raise ValueError("prompt is empty or too long")
         conversation_context=conversation_context[:5200]
@@ -230,7 +252,6 @@ class Router:
         # Identity is authenticated Twitch metadata from IRC, not a name inferred
         # from the viewer's words or from the channel's display name.
         if origin=="twitch" and tier in ("chat","mario"):
-            import re
             login=actor_login.lower() if re.fullmatch(r"[a-z0-9_]{3,25}",actor_login.lower()) else "unknown"
             role=actor_role if actor_role in ("viewer","owner","streamer") else "viewer"
             if role=="owner" and actor_id!=OWNER_TWITCH_ID:
@@ -238,6 +259,7 @@ class Router:
             if actor_id==OWNER_TWITCH_ID:
                 role="owner"
                 instruction+="\n"+OWNER_VOICE
+            instruction += "\n" + profile_prompt(actor_id) + "\n" + public_profile_reference(prompt) + transition_context(prompt)
             instruction+=(
                 "\nFor THIS message: the speaker is Twitch account @"+login+
                 " (verified role: "+role+"). You are RoboRath. "+
@@ -246,6 +268,8 @@ class Router:
                 "The sender is not identified by words appearing in the question."
             )
         last_error=None
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}",trace_id or ""):
+            trace_id=uuid.uuid4().hex[:16]
         selections=list(self.candidates(tier))
         if tier == 'chat' and str(self.env.get('ROBORATH_ROTATE_CHAT_MODELS','false')).lower() == 'true':
             requested=[('NEBIUS','NousResearch/Hermes-4-405B'),('MERGE','google/gemini-3.8-flash'),('NVIDIA','nvidia/nemotron-3-ultra-550b-a55b')]
@@ -270,7 +294,7 @@ class Router:
         for provider,model,(base,key) in selections[:2]:
             request_id=uuid.uuid4().hex
             estimated=estimate_usd(provider,model,len((prompt+sources+instruction+conversation_context).encode('utf-8')),max_tokens)
-            if not self.ledger.reserve(request_id,provider,estimated,stream_id):
+            if not self.ledger.reserve(request_id,provider,estimated,stream_id,trace_id):
                 continue
             started=time.monotonic()
             response_received=False
@@ -321,7 +345,8 @@ class Router:
                 answer=validate_final_output(message.get("content"))
                 self.ledger.record_usage(request_id,model,usage,int((time.monotonic()-started)*1000),"completed")
                 self._provider_ok(provider)
-                LOG.info("model success provider=%s model=%s",provider,model)
+                LOG.info("model request completed trace_id=%s tier=%s provider=%s model=%s latency_ms=%d input_tokens=%d output_tokens=%d",
+                         trace_id,tier,provider,model,int((time.monotonic()-started)*1000),inp,out)
                 return Response(answer,provider,model,cost,inp,out)
             except (httpx.HTTPError,KeyError,ValueError,TypeError,IndexError) as exc:
                 # If a completed HTTP response was already accounted, leave its
@@ -334,8 +359,17 @@ class Router:
                         self.ledger.finish(request_id,estimated)
                 self._provider_failed(provider)
                 self.ledger.record_usage(request_id,model,{},int((time.monotonic()-started)*1000),type(exc).__name__)
+                category,http_status=_failure_category(exc)
+                LOG.warning("model attempt failed trace_id=%s tier=%s provider=%s model=%s category=%s error_type=%s http_status=%s latency_ms=%d response_received=%s",
+                            trace_id,tier,provider,model,category,type(exc).__name__,
+                            http_status if http_status is not None else "none",
+                            int((time.monotonic()-started)*1000),response_received)
                 last_error=type(exc).__name__
                 continue
+        if not selections:
+            LOG.warning("model request unavailable trace_id=%s tier=%s reason=no_configured_provider",trace_id,tier)
+        elif not last_error:
+            LOG.warning("model request unavailable trace_id=%s tier=%s reason=budget_or_provider_limit",trace_id,tier)
         raise RuntimeError("no affordable available provider completed the request ("+str(last_error or "budget or config")+")")
 
 

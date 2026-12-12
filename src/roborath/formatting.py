@@ -14,6 +14,12 @@ _CONTROL_TAG = re.compile(
     r"<\|\s*/?\s*(?:think|analysis|tool_call|function_call|tool_calls|assistant|system|developer)\s*\|>",
     re.IGNORECASE,
 )
+_UNSAFE_CONTROL_TAG = re.compile(
+    r"</?\s*(?:tool_call|function_call|tool_calls|assistant|system|developer)\b|"
+    r"<\|\s*/?\s*(?:tool_call|function_call|tool_calls|assistant|system|developer)\s*\|>",
+    re.IGNORECASE,
+)
+_REASONING_BLOCK = re.compile(r"^\s*<(think|analysis)>.*?</\1>\s*", re.IGNORECASE | re.DOTALL)
 
 
 class UnsafeModelOutput(ValueError):
@@ -33,10 +39,28 @@ def validate_final_output(value) -> str:
         raise UnsafeModelOutput("empty assistant final content")
     protocol_view = html.unescape(unicodedata.normalize("NFKC", text))
     protocol_view = "".join(c for c in protocol_view if unicodedata.category(c) != "Cf")
-    if _CONTROL_TAG.search(protocol_view):
+    if _UNSAFE_CONTROL_TAG.search(protocol_view):
         raise UnsafeModelOutput("model returned an internal control marker")
     candidate = protocol_view
-    fenced = re.fullmatch(r"```(?:json)?\s*\n?(.*?)\n?```", protocol_view, flags=re.I | re.S)
+    # Hermes and some compatible reasoning models put private deliberation in
+    # a leading, explicitly closed block and the user-facing answer after it.
+    # Strip only that complete leading block. Missing/empty final text and any
+    # reasoning marker elsewhere still fail closed below.
+    while match := _REASONING_BLOCK.match(candidate):
+        candidate = candidate[match.end():]
+    if not candidate.strip():
+        raise UnsafeModelOutput("reasoning response omitted final content")
+    if _CONTROL_TAG.search(candidate):
+        raise UnsafeModelOutput("model returned an internal control marker")
+    raw_candidate = text
+    while match := _REASONING_BLOCK.match(raw_candidate):
+        raw_candidate = raw_candidate[match.end():]
+    if raw_candidate == text and candidate != protocol_view:
+        # Encoded or compatibility-normalized tags were safely recognized in
+        # the protocol view, so use its extracted final text to avoid leaking
+        # the wrapper back onto the wire.
+        raw_candidate = candidate
+    fenced = re.fullmatch(r"```(?:json)?\s*\n?(.*?)\n?```", candidate, flags=re.I | re.S)
     if fenced:
         candidate = fenced.group(1).strip()
     if candidate[:1] in "{[":
@@ -65,7 +89,7 @@ def validate_final_output(value) -> str:
     if re.search(r"\b(?:tool[_\s]call|function[_\s]call)\b", protocol_view, re.I) and re.search(
             r"\b(?:arguments|search_tools)\b", protocol_view, re.I):
         raise UnsafeModelOutput("model returned tool-call syntax")
-    return text
+    return raw_candidate.strip()
 
 def utf8_clip(text: str, budget: int = MAX_IRC_BYTES) -> str:
     """Clip by bytes, not characters; don't split Unicode multibyte sequences."""
@@ -118,16 +142,28 @@ def sentence_clip(text: str, budget: int = 365) -> str:
             raise UnsafeModelOutput("source URLs exceed the response byte budget")
         body_budget = budget - len(suffix.encode("utf-8"))
         prose=URL.sub("",clean).strip()
-        body = utf8_clip(prose, body_budget).removesuffix("...").rstrip()
-        return body + suffix
-    short = clean.encode("utf-8")[:budget].decode("utf-8", "ignore")
-    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", short)]
-    if ends and ends[-1] > int(budget * .43):
-        return short[:ends[-1]].strip()
-    last = short.rfind(" ")
-    if last > int(budget * .5):
-        return short[:last].rstrip(" .,;:") + "..."
-    return utf8_clip(clean, budget)
+        body = sentence_clip(prose, body_budget) if prose and body_budget >= 24 else ""
+        return (body + suffix).strip()
+    words = clean.split()
+    compact = {"you":"u", "your":"ur", "too":"2", "and":"&"}
+    shortened = " ".join(compact.get(word.casefold(), word) for word in words)
+    if len(shortened.encode()) <= budget:
+        return shortened
+    sentences = re.split(r"(?<=[.!?])\s+", shortened)
+    complete = ""
+    for sentence in sentences:
+        candidate = (complete + " " + sentence).strip()
+        if len(candidate.encode()) > budget:
+            break
+        complete = candidate
+    if complete:
+        return complete
+    # When a single long sentence has a complete opening clause, keep it.
+    opening = re.split(r"[,;:]\s+|\s+[–—]\s+", shortened, maxsplit=1)[0]
+    if len(opening.encode()) + 1 <= budget:
+        return opening.rstrip(".") + "."
+    fallback = "My answer ran over the chat limit."
+    return fallback if len(fallback.encode()) <= budget else "Too long."
 
 
 def without_raw_links(text: str, replacement: str = "[source link unavailable]") -> str:
@@ -146,45 +182,7 @@ def without_raw_links(text: str, replacement: str = "[source link unavailable]")
     return URL.sub(keep_short_link, clean)
 
 def messages(text: str, capability: str, budget: int = MAX_IRC_BYTES) -> list[str]:
-    """Facts/security: one message; research: at most 2, prefer one."""
-    if capability not in ("fact","research","security","help"):
+    """Produce one public message while preserving the source link."""
+    if capability not in ("fact", "research", "security", "help"):
         raise ValueError("unknown response capability")
-    clean = humanize(text)
-    clean = without_raw_links(clean)
-    links = URL.findall(clean)
-    if capability != "research":
-        if len(clean.encode("utf-8")) <= budget:
-            return [clean]
-        if links:
-            suffix = " " + links[0]
-            if len(suffix.encode("utf-8")) >= budget:
-                raise UnsafeModelOutput("source URL exceeds the response byte budget")
-            return [utf8_clip(clean[:clean.find(links[0])].strip(),
-                              budget-len(suffix.encode("utf-8"))).removesuffix("...").rstrip()+suffix]
-        return [compress_for_chat(clean,budget)]
-    if len(clean.encode("utf-8")) <= budget:
-        return [clean]
-    if links:
-        source_suffix = " ".join(links[:2])
-        if len(("Sources: "+source_suffix).encode("utf-8")) > budget:
-            raise UnsafeModelOutput("research source URLs exceed one Twitch message")
-        prose = clean
-        for link in links:
-            prose = prose.replace(link, "").strip()
-        max_body = budget-len((" Sources: " + source_suffix).encode("utf-8"))
-        if max_body<24:
-            return [utf8_clip(prose,budget),"Sources: "+source_suffix]
-        body = utf8_clip(prose, max_body).removesuffix("...").rstrip()
-        combined = (body + " Sources: " + source_suffix).strip()
-        if len(combined.encode("utf-8")) <= budget:
-            return [combined]
-        first = utf8_clip(body, budget).removesuffix("...").rstrip()
-        second = "Sources: " + source_suffix
-        if len(second.encode("utf-8")) > budget:
-            raise UnsafeModelOutput("research source URLs exceed one Twitch message")
-        return [first, second]
-    first = compress_for_chat(clean[:budget],budget)
-    tail = clean[len(clean[:budget]):].strip()
-    if not tail:
-        return [first]
-    return [first, compress_for_chat(tail,budget)]
+    return [sentence_clip(without_raw_links(humanize(text)), budget)]

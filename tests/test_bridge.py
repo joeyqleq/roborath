@@ -37,6 +37,8 @@ with tempfile.TemporaryDirectory() as tmp:
             await bot.on_chat(event("m2","!fact Test claim?"))
         row=bot.db.execute("SELECT stream_id,status FROM chat_events WHERE message_id='m2'").fetchone()
         assert row==("stream-test-123","answered"),row
+        trace=bot.db.execute("SELECT trace_id FROM chat_events WHERE message_id='m2'").fetchone()[0]
+        assert trace and len(trace)==16
         # Untrusted viewer can't create a persistent keyword watch.
         unauthorized={"message_id":"watch1","chatter_user_id":"556",
                       "chatter_user_login":"visitor",

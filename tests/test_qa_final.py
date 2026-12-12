@@ -17,7 +17,7 @@ from access_control import TestAccess, parse_admin
 
 
 class OwnerRoleTests(unittest.TestCase):
-    def test_owner_is_addressed_as_boss_without_snark(self):
+    def test_owner_is_addressed_as_arbab_without_snark(self):
         class Reply:
             def raise_for_status(self): pass
             def json(self):
@@ -41,7 +41,8 @@ class OwnerRoleTests(unittest.TestCase):
                 system=http.requests[0]["messages"][0]["content"].casefold()
                 if expected:
                     self.assertIn("joeyleq",system)
-                    self.assertTrue(any(word in system for word in ("chairman", "boss", "captain", "leader", "comandante")))
+                    self.assertIn("arbab", system)
+                    self.assertNotIn("boss", system)
                     self.assertTrue(any(word in system for word in ("loyal servant", "faithful servant", "loyal aide")))
                     self.assertTrue(any(word in system for word in ("respect", "deferential", "never insult")))
                     self.assertTrue(any(word in system for word in ("profanity", "swear", "dirty humor")))

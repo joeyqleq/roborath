@@ -3,6 +3,7 @@ import json
 import re
 import os
 import time
+from web_lookup import needs_lookup
 
 _blocked_until=0.0
 
@@ -14,7 +15,7 @@ def basic_route(text):
     if re.search(r'\b(?:how many (?:words|characters|chars|messages|letters)|first message|how long has user|what time did user|leaderboard|who (?:here )?has (?:spoken|talked|typed|written|said) the most)\b',q):return 'chat'
     if re.match(r'^(?:deep research|research|investigate|in.depth|compare (?:the )?(?:sources|evidence))\b',q):return 'research'
     if re.search(r'\b(?:verify|fact.check|is it true|is this true|is that true|authentic|check this claim)\b',q):return 'fact'
-    if re.search(r'\b(?:latest|news|breaking|right now|today|current|currently|weather|forecast|look it up|search the web|search for)\b',q):return 'search'
+    if needs_lookup(q):return 'search'
     if len(q)<25 or re.match(r'^(?:hello|hi|hey|thanks|who am i|what permissions)\b',q):return 'chat'
     return None
 

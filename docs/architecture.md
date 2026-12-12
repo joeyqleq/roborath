@@ -47,3 +47,11 @@ During QA, `ROBORATH_OWNER_ONLY_TEST_MODE=true` suppresses all public replies to
 Transcript storage is local SQLite on ORA3 with stream and user attribution, deduplication, search indexes, opt-out/deletion, and a 30-day purge. No five-hour raw log is sent to every model call. Retention and deletion behavior must be tested against every derivative store before publication. Private prompts, credentials, and raw production databases never enter GitHub or public Twitch output.
 
 Reminders, first-message welcomes, text watches, and 20-minute Follow reminders are deterministic, persisted, and gated by live status, owner-only QA, global mute, cooldowns, and deduplication. Twitch has Follow and live notifications rather than a standard Like control.
+
+## December stream memory and character
+
+The versioned character instructions live in `prompts.py`, with verified speaker cues in `user_profiles.py`, authored jokes in `humor.py`, and dated editorial cues in `theme.py`. Keep operator instructions in this reviewed corpus. Stream messages and fetched articles enter the prompt as quoted material. The SQLite full-text index supports speaker, stream, time and keyword queries directly.
+
+At the end of a verified broadcast, ORA3 writes a private UTF-8 transcript under `/var/lib/roborath/archives`, one `username: message` per line. Local Ollama runs `qwen3:4b` over bounded batches, attaches message references to viewpoints, and stores the digest in `transcript_archive_runs`. The transcript remains available if inference fails. The relay retries unfinished jobs. Deletions, opt-outs and the 30-day purge invalidate derived artifacts. Daily news context comes from dated public publisher snapshots in `public_headlines`, separate from viewers' opinions.
+
+For a failed reply, join `chat_events.trace_id` in the chat database to `spend.trace_id` in the spend database. An operator can inspect provider, model, latency and outcome without copying the user's message into a diagnostic report. Earlier records can lack the trace field.

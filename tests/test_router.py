@@ -74,14 +74,51 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(http.calls[0][1],"nvidia/nemotron-3-super-120b-a12b")
         self.assertGreater(self.db.reserved_total("NVIDIA"),0)
 
+    def test_spend_records_safe_request_trace_id(self):
+        http=DummyHTTP()
+        r=Router(self.env,self.db,http)
+        asyncio.run(r.complete("hello",trace_id="evt123456789abcd"))
+        row=self.db.db.execute("SELECT trace_id FROM spend WHERE status='complete'").fetchone()
+        self.assertEqual(row[0],"evt123456789abcd")
+
+    def test_ledger_migrates_existing_spend_table_for_trace_join(self):
+        filename=Path(self.temp.name)/"legacy-ledger.sqlite"
+        db=sqlite3.connect(filename)
+        db.execute("CREATE TABLE spend (request_id TEXT PRIMARY KEY, provider TEXT NOT NULL, window TEXT NOT NULL, reserved_usd REAL NOT NULL, actual_usd REAL, status TEXT NOT NULL, created_utc TEXT NOT NULL)")
+        db.close()
+        migrated=Ledger(str(filename))
+        columns={row[1] for row in migrated.db.execute("PRAGMA table_info(spend)")}
+        self.assertIn("trace_id",columns)
+
     def test_failover_after_model_error(self):
         http=DummyHTTP(fail_first=True)
         r=Router(self.env,self.db,http)
-        answer=asyncio.run(r.complete("hello"))
+        with self.assertLogs("roborath.router",level="WARNING") as logs:
+            answer=asyncio.run(r.complete("private question that must not appear in traces"))
         self.assertEqual(answer.provider,"MERGE")
         self.assertEqual(len(http.calls),2)
         self.assertGreater(self.db.reserved_total("MERGE"),0)
         self.assertEqual(self.db.reserved_total("NEBIUS"),0)
+        failure="\n".join(logs.output)
+        self.assertIn("model attempt failed",failure)
+        self.assertIn("category=invalid_response",failure)
+        self.assertIn("provider=NEBIUS",failure)
+        self.assertNotIn("private question",failure)
+        self.assertNotIn("bad request",failure)
+
+    def test_reasoning_channel_is_not_sent_and_closed_think_is_extracted(self):
+        class ReasoningHTTP(DummyHTTP):
+            async def post(self,url,headers,json,timeout):
+                self.calls.append((url,json["model"],json["max_tokens"]))
+                return DummyResponse({"choices":[{"message":{"role":"assistant",
+                    "reasoning_content":"private reasoning metadata",
+                    "content":"<think>private reasoning block</think>Public answer."},
+                    "finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":4}})
+        http=ReasoningHTTP()
+        r=Router(self.env,self.db,http,available_models={"NEBIUS":{"NousResearch/Hermes-4-405B"},
+            "MERGE":set(),"NVIDIA":set()})
+        result=asyncio.run(r.complete("hello"))
+        self.assertEqual(result.text,"Public answer.")
 
     def test_opt_in_rotation_uses_requested_models_and_respects_verification(self):
         self.env.update(ROBORATH_ROTATE_CHAT_MODELS='true',NVIDIA_VERIFIED='true')

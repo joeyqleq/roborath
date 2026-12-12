@@ -27,6 +27,10 @@ SEARCH_FILLER=re.compile(
     r"[\s.!?,;:]*|(?:search\s+the\s+web|look\s+it\s+up)\s+for\s+that[\s.!?,;:]*)$",
     re.I)
 SEARCH_CORRECTION_PREFIX=re.compile(r"^(?:incorrect|wrong|that's\s+wrong|that\s+is\s+wrong|nope)[.!?,;:\s]+",re.I)
+CURRENT_FOLLOWUP=re.compile(
+    r"^(?:and\s+)?(?:what about (?:him|her|them|that|it|now)|and now|what(?:'s| is) going on now|"
+    r"what(?:'s| is) the latest|any updates?(?: on that)?|has anything changed|"
+    r"what happened(?: then)?|where is (?:he|she|it|that) now|current status)(?:\s*[?.!]+)?$",re.I)
 
 
 @dataclass(frozen=True)
@@ -101,6 +105,21 @@ def resolve_search_query(question: str,
         if exact_letter_count(candidate) is not None:
             continue
         return candidate[:700]
+    return None
+
+
+def resolve_current_query(question: str,rows: list[tuple[str,str,str]]) -> str | None:
+    """Resolve a short current-events follow-up from this viewer's earlier turn."""
+    if not CURRENT_FOLLOWUP.fullmatch(re.sub(r"\s+"," ",question).strip()):
+        return None
+    for row in rows:
+        if len(row)<3 or row[2] not in {"chat","search"}:continue
+        candidate=re.sub(r"\s+"," ",str(row[0])).strip()
+        candidate=re.sub(
+            r"^(?:!ask|!search|!rr\s+ask|(?:hey\s+)?roborath\s*[:,!]|@roborath\s+ask)\s+",
+            "",candidate,flags=re.I)
+        if candidate and not CURRENT_FOLLOWUP.fullmatch(candidate):
+            return candidate[:700]
     return None
 
 

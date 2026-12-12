@@ -40,6 +40,15 @@ class FormatTests(unittest.TestCase):
                 validate_final_output(body)
             with self.assertRaises(UnsafeModelOutput):
                 messages(body,"fact")
+    def test_closed_reasoning_is_removed_before_final_answer(self):
+        self.assertEqual(validate_final_output("<think>private reasoning</think>Public answer."),
+                         "Public answer.")
+        self.assertEqual(validate_final_output("<analysis>private</analysis><think>more private</think>Answer."),
+                         "Answer.")
+        for body in ("<think>reasoning only</think>",
+                     "<think><tool_call>search</tool_call></think>Answer"):
+            with self.assertRaises(UnsafeModelOutput):
+                validate_final_output(body)
     def test_plain_json_and_code_discussion_remain_valid(self):
         self.assertEqual(validate_final_output('{"answer":"yes"}'),'{"answer":"yes"}')
         self.assertEqual(validate_final_output('JSON has a "name" field and an "arguments" field.'),

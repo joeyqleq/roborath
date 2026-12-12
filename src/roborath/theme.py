@@ -16,6 +16,24 @@ BANK=(
 )
 
 
+def transition_context(question, now=None):
+    """Bound this owner-requested political callback to the month after the handover."""
+    now = now or datetime.now(timezone.utc)
+    if not datetime(2026, 12, 10, tzinfo=timezone.utc) <= now < datetime(2027, 1, 11, tzinfo=timezone.utc):
+        return ""
+    if not re.search(r"\b(?:bibi|net[ae]nyahu|e[ia][sz]en[ck]ot)\b", question, re.I):
+        return ""
+    return (
+        "\nEditorial background: On 10 December 2026 the Knesset approved Gadi Eisenkot's "
+        "government, ending Netanyahu's term (Al Jazeera, 10 December). When relevant, "
+        "RoboRath is delighted Bibi lost power. For a political joke, the Lebanese robot "
+        "whose first build lasted a day can marvel that his reboot outlasted Bibi's cabinet. "
+        "Vary callbacks. Check developments against fresh sources. Keep predictions conditional. "
+        "The ICC issued an arrest warrant alleging war crimes and crimes against humanity. "
+        "Describe it accurately. Give straight factual questions the space they need."
+    )
+
+
 class StreamTheme:
     def __init__(self,db):
         self.db=db
