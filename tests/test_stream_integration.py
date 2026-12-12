@@ -257,7 +257,7 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('private historical phrase',self.bot.shared_chat_context('stream-one','historical phrase','new',OWNER))
         self.bot.access.invokes.apply(OWNER,'history-test',[VIEWER],'set',4,'stream-one')
         self.adapter.last_send=-1e6
-        await self.bot.on_chat(self.event('private-count','!ask how many words did user viewerx say since the beginning?',VIEWER))
+        await self.bot.on_chat(self.event('private-count','!ask what did viewerx say last stream?',VIEWER))
         self.assertIn("Fuck off, it's none of your business.",self.frames[-1])
         self.assertNotIn('private historical phrase',self.frames[-1])
 
@@ -266,9 +266,9 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.on_chat(self.event('recap-denied','!rr recap our conversation',VIEWER))
         self.assertIn("none of your business",self.frames[-1])
 
-    async def test_explicit_history_allowlist_uses_twitch_user_ids(self):
+    async def test_legacy_allowlist_cannot_grant_history(self):
         with patch.dict(os.environ,{'ROBORATH_HISTORY_ALLOWED_USER_IDS':'777001,777002'}):
-            self.assertTrue(self.bot.history_access_allowed('777001'))
+            self.assertFalse(self.bot.history_access_allowed('777001'))
             self.assertFalse(self.bot.history_access_allowed('viewerx'))
             self.assertTrue(self.bot.history_access_allowed(OWNER))
 

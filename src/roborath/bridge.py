@@ -114,6 +114,7 @@ class Bridge:
         self._owner_status_replies=set()
         self._theme_posts=set()
         self._relay_requests={}
+        self.stream_context = lambda: ""
         self.live_stream=None
         self.live_verified_until=0.0
         self._summary_after={}
@@ -266,11 +267,8 @@ class Bridge:
                 "only received messages, gaps possible):\n"+"\n".join(lines))[:2200]+learned
 
     def history_access_allowed(self,user_id:str)->bool:
-        """Owner and explicitly configured immutable Twitch IDs can query archive history."""
-        if self.access.is_owner(user_id):
-            return True
-        allowed={item.strip() for item in os.getenv('ROBORATH_HISTORY_ALLOWED_USER_IDS','').split(',') if item.strip().isdigit()}
-        return bool(user_id) and str(user_id) in allowed
+        """Only the verified operator may retrieve archived chat."""
+        return self.access.is_owner(user_id)
 
     def stream_summary_sources(self,stream_id:str,exclude_message_id:str=''):
         """Prefer a completed local digest, otherwise sample evenly across this stream."""
@@ -882,17 +880,15 @@ class Bridge:
                     web_enabled=os.getenv("ROBORATH_WEB_SEARCH_ENABLED","true").lower()=="true"
                     memory_query=bool(re.search(r"\b(?:chat|user|viewer|stream|transcript|conversation|log)\b.*\b(?:said|say|mentioned|discussion|ago|correct|history|before|since|start|beginning|yesterday|earlier)|\b(?:who (?:first )?mentioned|what happened before|summari[sz]e (?:the|our) (?:discussion|chat|stream)|has anyone corrected|from the beginning|since the start|a few hours ago|the whole chat|everything (?:we|i) (?:said|discussed)|what did (?:the chat|we|i|user|viewer|someone|anyone)\b.{0,60}\b(?:say|mention|ask|discuss)|what (?:was|were) discussed)\b",question,re.I))
                     speaker_lookup = re.search(r"\bwhat did (?:user )?@?([a-z0-9_]{3,25}) (?:say|mention|ask)\b",question,re.I)
-                    memory_query = memory_query or bool(speaker_lookup)
+                    memory_query = memory_query or bool(speaker_lookup) or bool(re.search(
+                        r"\b(?:your memory|chat memory|recall|remember|last broadcast|transcript)\b", question, re.I))
                     activity=self.transcript.activity_question(stream,question,speaker_id=user)
                     summary_request=bool(re.search(r'\b(?:summari[sz]e|recap|give me the gist of)\b.{0,100}\b(?:chat|stream|conversation|discussion)\b|\b(?:chat|stream|conversation|discussion)\b.{0,100}\b(?:summari[sz]e|recap)\b',question,re.I))
-                    self_stats=bool(activity and activity.startswith("@"+login+":") and re.search(r'\b(?:i|me|my|myself)\b',question,re.I))
-                    public_leaderboard=bool(activity and re.search(r'\b(?:leaderboard|who (?:here )?has (?:spoken|talked|typed|written|said) the most|most (?:talkative|active)|top (?:chatters|speakers))\b',question,re.I))
-                    needs_identity=bool(activity and activity.startswith('Which Twitch username'))
                     if trend_question and trend_request is None:
                         reply="Name that was searched for, or ask about your own username, and give a supported country if you don't mean Israel."
                     elif trend_request is not None:
                         reply=await lookup_trends(trend_request,self.http)
-                    elif (summary_request or (memory_query and not self_stats and not public_leaderboard) or (activity and not self_stats and not public_leaderboard and not needs_identity)) and not self.history_access_allowed(user):
+                    elif (summary_request or (memory_query and not activity)) and not self.history_access_allowed(user):
                         reply="Fuck off, it's none of your business."
                     elif summary_request:
                         history_stream=self.requested_history_stream(question,stream)
@@ -981,7 +977,8 @@ class Bridge:
                             articles=self.news_archive.search(None,resolved_query or question,limit=1)
                             archived_news=bool(articles)
                         if not articles:
-                            reply='No matching recent publisher reports are available from my news feeds. Try !search with the exact event.'
+                            leads,_=await lookup(resolved_query or question,self.http,forced=True)
+                            reply=sentence_clip(await shorten_sources(leads,self.http,limit=1),budget=340) if leads else 'I couldn’t verify a recent report on that.'
                         elif self.router is None:
                             article=articles[0]
                             body=article.get('summary') or article['title']
@@ -1005,8 +1002,7 @@ class Bridge:
                         if web_enabled and wants_search:
                             sources,source_domain=await lookup(resolved_query or question,self.http,
                                                               forced=bool(search_match or search_followup))
-                        if wants_search and not sources and (search_match or search_followup or "weather" in question.casefold() or
-                                "right now" in question.casefold() or "latest" in question.casefold()):
+                        if wants_search and not sources:
                             reply="live lookup unavailable; won't invent current facts."
                         elif source_domain=="open-meteo.com" and sources:
                             reply=sources
@@ -1024,7 +1020,7 @@ class Bridge:
                             response=await self.router.complete(
                                question,tier="chat",
                                sources="",actor_id=user,actor_login=login,actor_role=role,
-                               conversation_context=history_context(prior,limit=12)+self.shared_chat_context(stream,question,mid,user)+self.theme.context(stream,question),
+                               conversation_context=self.stream_context()+history_context(prior,limit=12)+self.shared_chat_context(stream,question,mid,user)+self.theme.context(stream,question),
                                max_tokens=165,quality=quality,stream_id=stream,
                                trace_id=trace_id)
                             reply=sentence_clip(without_raw_links(response.text),budget=370)
@@ -1046,6 +1042,9 @@ class Bridge:
                 await self.twitch_reply("I couldn't read that command. Try !rr help or !rr help verify for examples.",mid)
             self.db.execute("UPDATE chat_events SET status='ignored_unaddressed' WHERE message_id=? AND status='observed'",(mid,))
             self.db.commit()
+            return
+        if not self.access.is_owner(user):
+            await self.twitch_reply("The specialist relay is owner-only. Try !rr with a direct question for web search.",mid)
             return
         if not (MM_TOKEN and MM_CHANNEL and
                 os.getenv("ROBORATH_FACT_RELAY_ENABLED", "false").lower()=="true"):

@@ -62,8 +62,10 @@ WMO = {
 def needs_lookup(question: str) -> bool:
     if LIVE_HINT.search(question):
         return True
-    return bool(MUTABLE_ENTITY.search(question) and MUTABLE_QUESTION.search(question)
-                and not NONFACTUAL_STYLE.search(question))
+    if NONFACTUAL_STYLE.search(question):
+        return False
+    external_event = re.search(r"\b(?:what happened|who won|when did|who was elected|how many (?:people|votes|seats|casualties)|what is the death toll)\b", question, re.I)
+    return bool(external_event or (MUTABLE_ENTITY.search(question) and MUTABLE_QUESTION.search(question)))
 
 
 def _bing_rss(query: str) -> list[dict[str, str]]:

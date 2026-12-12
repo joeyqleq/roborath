@@ -118,7 +118,7 @@ class AdminIntegrationTests(unittest.TestCase):
         self.assertEqual(self.bot.access.capabilities(STRANGER),set())
         self.assertIn("verification failed",self.sent[-1][1].lower())
 
-    def test_failed_relay_refunds_viewer_quota_and_reports_unavailable(self):
+    def test_failed_relay_refunds_owner_quota_and_reports_unavailable(self):
         async def failing_answer(root):
             raise RuntimeError("synthetic provider quota failure")
         async def mm_post(message):
@@ -130,14 +130,14 @@ class AdminIntegrationTests(unittest.TestCase):
         os.environ["ROBORATH_FACT_RELAY_ENABLED"]="true"
         with patch.object(bridge,"MM_TOKEN","mock-secret-present"),patch.object(
                 bridge,"MM_CHANNEL","mock-private-channel"):
-            self.send(VIEWER,"viewerx","!fact Is the Sun a star?","failingfact")
+            self.send(OWNER,"joeyleq","!fact Is the Sun a star?","failingfact")
         row=self.bot.db.execute("SELECT status FROM chat_events WHERE message_id='failingfact'").fetchone()
         self.assertEqual(row,("failed",))
         self.assertEqual(self.bot.db.execute(
             "SELECT count(*) FROM rr_consumptions WHERE message_id='failingfact'").fetchone()[0],0)
         self.assertTrue(any("allowance was refunded" in x[1] for x in self.sent))
 
-    def test_fact_quota_not_silent_and_no_duplicate_model_calls(self):
+    def test_viewer_grant_cannot_reach_specialist_relay(self):
         call_count=[0]
         async def post(prompt):
             call_count[0]+=1
@@ -155,10 +155,8 @@ class AdminIntegrationTests(unittest.TestCase):
             self.send(VIEWER,"viewerx","!fact Is the Sun a star?","firstfact")
             bridge.last_user_call.pop(VIEWER,None)
             self.send(VIEWER,"viewerx","!fact Is the Moon a star?","secondfact")
-        self.assertEqual(call_count[0],1)
-        self.assertEqual(self.bot.db.execute("SELECT status FROM chat_events WHERE message_id='secondfact'").fetchone()[0],"quota_denied")
-        self.assertTrue(any(mid=="secondfact" and "limit reached" in msg for mid,msg in self.sent))
-        self.assertEqual(self.bot.db.execute("SELECT count(*) FROM rr_consumptions WHERE twitch_user_id=?",(VIEWER,)).fetchone()[0],1)
+        self.assertEqual(call_count[0],0)
+        self.assertTrue(any("owner-only" in msg for _,msg in self.sent))
 
     def test_missing_question_gets_usage_not_silence(self):
         self.send(OWNER,"joeyleq","!ask","usage-owner")

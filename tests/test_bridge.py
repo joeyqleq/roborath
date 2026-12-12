@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.environ["ROBORATH_FACT_RELAY_ENABLED"] = "true"
     os.environ["ROBORATH_PUBLIC_ACCESS_ENABLED"] = "true"
     os.environ["ROBORATH_OWNER_ONLY_TEST_MODE"] = "false"
-    async def mock_shortlinks(text, client):
+    async def mock_shortlinks(text, client, limit=2):
         return text.replace("https://example.org", "https://is.gd/mock")
     bridge.shorten_sources = mock_shortlinks
     async def test():
@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as tmp:
         bridge.last_user_call.clear()
         # A fresh host may have monotonic uptime below the cooldown.
         with patch.object(bridge, "time", SimpleNamespace(monotonic=lambda: 1.0)):
-            await bot.on_chat(event("m2","!fact Test claim?"))
+            await bot.on_chat(dict(event("m2","!fact Test claim?"), chatter_user_id="1414798445", chatter_user_login="joeyleq"))
         row=bot.db.execute("SELECT stream_id,status FROM chat_events WHERE message_id='m2'").fetchone()
         assert row==("stream-test-123","answered"),row
         trace=bot.db.execute("SELECT trace_id FROM chat_events WHERE message_id='m2'").fetchone()[0]
@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "SELECT count(*) FROM chat_events WHERE twitch_user_id='u123'"
         ).fetchone()[0]==0
         # Other viewers' logs aren't deleted by a single-user opt-out.
-        assert bot.db.execute("SELECT count(*) FROM chat_events").fetchone()[0]==2
+        assert bot.db.execute("SELECT count(*) FROM chat_events WHERE message_id IN ('m2','watch1','watch2')").fetchone()[0]==3
         assert len(outgoing)==3
         await bot.http.aclose();bot.db.close()
     try:

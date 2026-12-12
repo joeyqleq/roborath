@@ -151,4 +151,4 @@ The protected operator interface `Notifications.arm_once` can arm a bounded scri
 
 RoboRath addresses joeyleq as Arbab. SaeedMSR's first successful socket send in response to `!rr` starts with “هلا والله بشيخنا. طال عمرك يا غالي!” and later replies start with “يا أخي”. The relay keys personalized greetings to the Twitch user ID. A display name inside a message cannot activate them.
 
-Use `!rr how many words have I said?` for your own totals or `!rr leaderboard by characters` for the stream ranking. For older conversations, the operator can use `!rr summarize our entire chat so far`. Additional archive readers must have their verified numeric Twitch IDs in `ROBORATH_HISTORY_ALLOWED_USER_IDS`. Giving someone invokes does not give them archive access.
+Use `!rr how many words have I said?` for your own totals or `!rr leaderboard by characters` for the stream ranking. For older conversations, the operator can use `!rr summarize our entire chat so far`. Only authenticated Joeyleq can access the archive. Giving someone invokes does not give them archive access.
