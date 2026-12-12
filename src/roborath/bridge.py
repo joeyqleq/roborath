@@ -18,7 +18,7 @@ from formatting import messages
 from shortlinks import shorten_sources
 from mario import Mario
 from notifications import Notifications
-from router import Router, Ledger
+from router import Router, Ledger, ModelBudgetUnavailable
 from decision import fallback_quality,choose_route
 from web_lookup import lookup, needs_lookup
 from video_source import newest_video
@@ -1056,7 +1056,10 @@ class Bridge:
                     self.db.execute("UPDATE chat_events SET command='chat',status='failed' WHERE message_id=?",(mid,))
                     self.db.commit()
                     try:
-                        await self.twitch_reply("I couldn’t finish that reply. Try the question again.",mid)
+                        notice = ("The AI spending limit blocked this reply. Your invoke was refunded."
+                                  if isinstance(err, ModelBudgetUnavailable)
+                                  else "I couldn’t finish that reply. Try the question again.")
+                        await self.twitch_reply(notice,mid)
                     except Exception as send_err:
                         LOG.warning("failure reply unavailable (%s)",type(send_err).__name__)
             return

@@ -191,6 +191,10 @@ def estimate_usd(provider,model,prompt_chars,max_tokens):
     # Reserve for prompts and output using conservative chars/token estimation.
     return round((max(64,int(prompt_chars/2.5))*inp+max_tokens*out)/1_000_000*2.5+.002,6)
 
+class ModelBudgetUnavailable(RuntimeError):
+    """Configured model routes could not reserve the request cost."""
+
+
 class Router:
     def __init__(self,env: dict, ledger: Ledger, client=None,available_models=None):
         self.env=env
@@ -371,6 +375,7 @@ class Router:
             LOG.warning("model request unavailable trace_id=%s tier=%s reason=no_configured_provider",trace_id,tier)
         elif not last_error:
             LOG.warning("model request unavailable trace_id=%s tier=%s reason=budget_or_provider_limit",trace_id,tier)
+            raise ModelBudgetUnavailable("No provider could reserve the request cost")
         raise RuntimeError("no affordable available provider completed the request ("+str(last_error or "budget or config")+")")
 
 
