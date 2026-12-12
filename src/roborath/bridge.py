@@ -689,7 +689,8 @@ class Bridge:
             and event.get("reply_parent_user_id") == (TWITCH_BOT_ID or "1591621882")
             and bool(raw.strip()) and not raw.lstrip().startswith("!")
         )
-        if native_followup:
+        greeting = bool(re.fullmatch(r"(?:hey|hi|yo|hello)\s+@?robo(?:rath)?[!,.?]*", raw.strip(), re.I))
+        if native_followup or greeting:
             followup = re.sub(r"^@roborath(?=$|[\s,:])[\s,:]*", "", raw.strip(), flags=re.I).strip()
             if not followup:
                 return
@@ -902,7 +903,9 @@ class Bridge:
                         r"\b(?:your memory|chat memory|recall|remember|last broadcast|transcript)\b", question, re.I))
                     activity=self.transcript.activity_question(stream,question,speaker_id=user)
                     summary_request=bool(re.search(r'\b(?:summari[sz]e|recap|give me the gist of)\b.{0,100}\b(?:chat|stream|conversation|discussion)\b|\b(?:chat|stream|conversation|discussion)\b.{0,100}\b(?:summari[sz]e|recap)\b',question,re.I))
-                    if trend_question and trend_request is None:
+                    if re.fullmatch(r"(?:hey|hi|yo|hello)\s+@?robo(?:rath)?[!,.?]*", question.replace("\u200b","").strip(), re.I):
+                        reply = "Yo. What’s good?"
+                    elif trend_question and trend_request is None:
                         reply="Name that was searched for, or ask about your own username, and give a supported country if you don't mean Israel."
                     elif trend_request is not None:
                         reply=await lookup_trends(trend_request,self.http)
@@ -1024,6 +1027,8 @@ class Bridge:
                             reply="live lookup unavailable; won't invent current facts."
                         elif source_domain=="open-meteo.com" and sources:
                             reply=sources
+                        elif sources and re.search(r"\b(?:tracks|bootlegs)\b",question,re.I) and re.search(r"\b(?:download|released)\b",question,re.I):
+                            reply = "I found release indexes, but couldn’t verify individual tracks and artist-posted download links."
                         elif sources:
                             linked=await shorten_sources(sources,self.http,limit=2)
                             reply=sentence_clip(linked,budget=370)
