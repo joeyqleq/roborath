@@ -291,7 +291,8 @@ class Router:
             failures,until=self._provider_failures.get("NEBIUS",(0,0))
             if strong_model in PRICE and preferred and until<=time.monotonic() and (catalog is None or strong_model in catalog):
                 selections=[("NEBIUS",strong_model,preferred)]+selections
-        for provider,model,(base,key) in selections[:2]:
+        attempt_limit = 3 if tier == "chat" and str(self.env.get("ROBORATH_ROTATE_CHAT_MODELS", "")).lower() == "true" else 2
+        for provider,model,(base,key) in selections[:attempt_limit]:
             request_id=uuid.uuid4().hex
             estimated=estimate_usd(provider,model,len((prompt+sources+instruction+conversation_context).encode('utf-8')),max_tokens)
             if not self.ledger.reserve(request_id,provider,estimated,stream_id,trace_id):

@@ -272,6 +272,19 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.bot.history_access_allowed('viewerx'))
             self.assertTrue(self.bot.history_access_allowed(OWNER))
 
+    async def test_prior_stream_summary_selects_only_explicit_closed_stream(self):
+        from datetime import timedelta
+        now=datetime.now(timezone.utc)
+        self.bot.transcript.observe_stream('prior-stream','broadcaster',now-timedelta(days=1))
+        self.bot.db.execute("UPDATE transcript_sessions SET stream_ended_utc=? WHERE stream_id='prior-stream'",((now-timedelta(hours=1)).isoformat(),))
+        self.bot.transcript.record('prior-stream','prior-chat',VIEWER,'viewerx','Prior stream topic',now-timedelta(days=1))
+        self.bot.transcript.record('stream-one','current-chat',VIEWER,'viewerx','Current stream topic',now)
+        self.assertEqual(self.bot.requested_history_stream('recap yesterday stream','stream-one'),'prior-stream')
+        self.assertEqual(self.bot.requested_history_stream('latest news from Lebanon','stream-one'),'stream-one')
+        sources,_=self.bot.stream_summary_sources(self.bot.requested_history_stream('recap yesterday stream','stream-one'))
+        self.assertIn('Prior stream topic',sources)
+        self.assertNotIn('Current stream topic',sources)
+
     async def test_owner_stream_summary_samples_five_hours_and_uses_requested_style(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock

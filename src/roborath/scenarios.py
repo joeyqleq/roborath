@@ -131,8 +131,8 @@ def history_context(rows:list[tuple[str,str,str]], limit:int=5) -> str:
     turns=[]
     for question,answer,command in reversed(selected):
         # Include the prior search to resolve "what is the title?" follow-ups.
-        q=re.sub(r"\s+"," ",question)[:260]
-        a=re.sub(r"\s+"," ",answer)[:270]
+        q=re.sub(r"\s+"," ",question)[:160 if limit>5 else 260]
+        a=re.sub(r"\s+"," ",answer)[:140 if limit>5 else 270]
         turns.append(f"Viewer previously asked: {q}\nBot previously replied: {a}")
     return (
         "Previous turns from THIS SAME viewer and stream (may contain errors; "
