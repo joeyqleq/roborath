@@ -103,7 +103,7 @@ def parse_privmsg(line):
 
 def sanitize_public_reply(answer: str, login: str = "") -> str:
     """Strip model hype, duplicate speaker mentions, and decorative clutter."""
-    answer=re.sub(r"\s+", " ", validate_final_output(answer)).strip()
+    answer=re.sub(r"\s+", " ", validate_final_output(answer).replace("\ufffc", " ")).strip()
     # Twitch's IRC chat is a public one-line plain-text surface.
     answer=re.sub(r"(?<!\S)#[A-Za-z][A-Za-z0-9_]*\b", "", answer)
     answer=re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]", "", answer)

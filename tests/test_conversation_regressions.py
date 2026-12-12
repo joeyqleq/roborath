@@ -79,7 +79,7 @@ class ChatRegressionTests(unittest.TestCase):
         self.bot.router=BadModel()
         self.send("qfailed","!ask tell me the difference between race cars and karts")
         self.assertEqual(len(self.out),1)
-        self.assertIn("failed",self.out[0][1])
+        self.assertIn("finish that reply",self.out[0][1])
         self.assertEqual(self.bot.db.execute("SELECT status FROM chat_events WHERE message_id='qfailed'").fetchone()[0],"failed")
 
     def test_repeated_strawberry_variants_are_not_model_guesses(self):

@@ -55,6 +55,7 @@ def invalidate_archives(db: sqlite3.Connection, stream_ids: set[str]) -> None:
 def _clean_text(text: str) -> str:
     # Preserve readable words and punctuation while dropping control chars,
     # variation selectors and most emoji presentation ranges.
+    text = text.replace("\ufffc", " ")
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", text)
     text = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0E\uFE0F]", "", text)
     return re.sub(r"\s+", " ", text).strip()

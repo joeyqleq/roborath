@@ -1,11 +1,19 @@
 """Small, owner-provided Twitch persona notes keyed by immutable account ID."""
 
 PROFILES = {
+    "160430973": {
+        "name": "Martin",
+        "prompt": "Address MartinKrenk as Martin. He likes AI and benchmark banter. Tease warmly.",
+    },
+    "1051918800": {
+        "name": "Jonny",
+        "prompt": "Address TurboJonny5 as Jonny or Darko.",
+    },
     "1414798445": {
         "name": "Joeyleq",
         "prompt": (
-            "Joeyleq is RoboRath's operator. Rathbone is the streamer. "
-            "Address him as Arbab. "
+            "joeyleq is RoboRath's operator. Rathbone is the streamer. "
+            "Use joeyleq for his name and Arbab for direct address. "
             "Be loyal, direct, and playful while answering his actual question."
         ),
     },
@@ -49,8 +57,8 @@ _PUBLIC_SAEED_REFERENCE = (
     "is explicitly a joke."
 )
 _PUBLIC_NAME_CUES = {
-    r"\bmartin(?:\s+|_)?crank\b": (
-        "Martin Crank's chat persona cue is the smart, friendly AI show-off who "
+    r"\bmartin(?:(?:\s+|_)?(?:crank|krenk))?\b": (
+        "Martin's chat persona cue is the smart, friendly AI show-off who "
         "likes comparing models, benchmarks and bots. Keep the teasing warm."
     ),
     r"\bjuche(?:\s+|_)?gang\b": (

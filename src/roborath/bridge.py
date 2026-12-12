@@ -85,7 +85,7 @@ def is_trigger(text):
     return parsed if parsed else (None, None)
 
 def clean_request(text):
-    return text.replace("@", "@\u200b").replace("\x00", " ").strip()[:700]
+    return text.replace("\ufffc", " ").replace("@", "@\u200b").replace("\x00", " ").strip()[:700]
 
 
 def exact_answer(question):
@@ -1029,11 +1029,11 @@ class Bridge:
                                     ('clarification' if reply.startswith('Which Twitch username should I count?') else "search" if search_match else "chat",reply,"answered",mid))
                     self.db.commit()
                 except Exception as err:
-                    LOG.warning("conversational model error %s",type(err).__name__)
+                    LOG.warning("chat reply failed trace_id=%s error_type=%s",trace_id,type(err).__name__)
                     self.db.execute("UPDATE chat_events SET command='chat',status='failed' WHERE message_id=?",(mid,))
                     self.db.commit()
                     try:
-                        await self.twitch_reply("answer failed this time; try again.",mid)
+                        await self.twitch_reply("I couldn’t finish that reply. Try the question again.",mid)
                     except Exception as send_err:
                         LOG.warning("failure reply unavailable (%s)",type(send_err).__name__)
             return

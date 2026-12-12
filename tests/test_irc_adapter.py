@@ -23,6 +23,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert address_owner("Captain, that's done.") == "Arbab, that's done."
     assert address_owner("That's done, Boss.") == "Arbab, That's done."
     assert "private" in profile_prompt("643178341")
+    assert "as Martin" in profile_prompt("160430973")
+    assert "Jonny or Darko" in profile_prompt("1051918800")
+    assert sanitize_public_reply("one\ufffctwo") == "one two"
     assert profile_prompt("unknown") == ""
     assert "friendly regular" in public_profile_reference("do you know Saeed?")
     assert "private" not in public_profile_reference("who is Saeed?")
