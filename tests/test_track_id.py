@@ -20,6 +20,14 @@ class TrackIDTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.track.reserve("123", "three", 172800), "reserved")
         self.assertEqual(self.track.reserve("456", "other", 172800), "reserved")
 
+    def test_verified_owner_has_no_daily_cap(self):
+        track = TrackID(self.db, owner_id="1414798445")
+        for i in range(5):
+            self.assertEqual(track.reserve("1414798445", f"owner-{i}", 86400 + i), "reserved")
+        for i in range(2):
+            self.assertEqual(track.reserve("123", f"viewer-{i}", 86400 + i), "reserved")
+        self.assertEqual(track.reserve("123", "viewer-2", 86402), "limited")
+
     async def test_audio_failure_refunds_and_matching_audio_returns_release(self):
         with patch("track_id.sample_twitch", AsyncMock(side_effect=AudioUnavailable)):
             with self.assertRaises(AudioUnavailable):

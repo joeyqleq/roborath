@@ -284,6 +284,18 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.bot.db.execute("SELECT 1 FROM transcript_messages WHERE message_id='home-msg'").fetchone())
         self.assertIsNone(self.bot.db.execute("SELECT 1 FROM transcript_messages WHERE message_id='guest-msg'").fetchone())
 
+    async def test_owner_titles_rotate_at_home_and_disappear_when_visiting(self):
+        for index, expected in enumerate(("Arbab", "Master", "Bayjan")):
+            self.adapter.last_send = -1e6
+            await self.bot.on_chat(self.event(f"title-{index}", "!rr how many r are in strawberry?", OWNER))
+            self.assertIn(expected + ",", self.frames[-1])
+            bridge.last_user_call.clear()
+        self.adapter.channel = "guest_dj"
+        self.adapter.last_send = -1e6
+        await self.bot.on_chat(self.event("title-guest", "!rr how many r are in strawberry?", OWNER))
+        self.assertIn("@joeyleq", self.frames[-1])
+        self.assertNotRegex(self.frames[-1], r"Arbab|Master|Bayjan")
+
     async def test_track_id_viewer_does_not_spend_chat_invokes(self):
         import time
         from unittest.mock import AsyncMock

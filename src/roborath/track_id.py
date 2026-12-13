@@ -105,8 +105,9 @@ def format_match(match):
 
 
 class TrackID:
-    def __init__(self, db: sqlite3.Connection):
+    def __init__(self, db: sqlite3.Connection, *, owner_id=""):
         self.db = db
+        self.owner_id = owner_id
         self.lock = asyncio.Lock()
         self.cache = None
         db.execute("""CREATE TABLE IF NOT EXISTS rr_track_requests (
@@ -122,7 +123,7 @@ class TrackID:
             if self.db.execute("SELECT 1 FROM rr_track_requests WHERE message_id=?", (message_id,)).fetchone():
                 return "duplicate"
             count = self.db.execute("SELECT count(*) FROM rr_track_requests WHERE user_id=?", (user_id,)).fetchone()[0]
-            if count >= 2:
+            if count >= 2 and user_id != self.owner_id:
                 return "limited"
             self.db.execute("INSERT INTO rr_track_requests VALUES (?,?,?)", (message_id, user_id, now))
         return "reserved"

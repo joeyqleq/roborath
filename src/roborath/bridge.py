@@ -118,6 +118,8 @@ class Bridge:
         self._native_followups=set()
         self._owner_status_replies=set()
         self._theme_posts=set()
+        self._crowd_posts=set()
+        self.crowd_allowed = lambda: False
         self._relay_requests={}
         self.stream_context = lambda: ""
         self.voice_profile = lambda: RATH
@@ -393,6 +395,10 @@ class Bridge:
         if message_id and message_id in self._power_replies:return
         if self.access.powered_off():raise PermissionError("powered off")
         if message_id and message_id in self._owner_status_replies:return
+        if message_id in self._crowd_posts:
+            if not self.crowd_allowed():
+                raise PermissionError("crowd reactions inactive")
+            return
         if message_id in self._theme_posts:
             sid=(self.live_stream or {}).get('id','')
             if (self.access.muted() or not self.theme.active(sid) or

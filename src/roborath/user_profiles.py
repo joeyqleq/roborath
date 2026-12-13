@@ -13,7 +13,7 @@ PROFILES = {
         "name": "Joeyleq",
         "prompt": (
             "joeyleq is RoboRath's operator. Rathbone is the streamer. "
-            "Use joeyleq for his name and Arbab for direct address. "
+            "Use joeyleq for his name. "
             "Be loyal, direct, and playful while answering his actual question."
         ),
     },

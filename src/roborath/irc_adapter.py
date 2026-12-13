@@ -25,6 +25,7 @@ from bridge import Bridge, clean_request, DB_PATH
 from archive_pipeline import ArchivePipeline
 from dj_profiles import RATH, PROFILES, automatic_profile, profile_name
 from track_id import TrackID
+from crowd import Crowd
 from access_control import requested_capability
 from twitch_auth import access_token
 from formatting import validate_final_output, sentence_clip
@@ -35,13 +36,15 @@ from user_profiles import SAEED_FIRST_GREETING, SAEED_RETURN_GREETING
 SAEED_TWITCH_ID = "643178341"
 
 
-def address_owner(answer: str) -> str:
+def address_owner(answer: str, title_for_owner: str = "Arbab") -> str:
     """Apply the owner's requested title consistently to model and static text."""
-    title = r"(?:chairman|boss|captain|leader|comandante|arbab)"
+    title = r"(?:chairman|boss|captain|leader|comandante|arbab|master|bayjan)"
     # Replace vocatives only. Words such as "opposition leader" belong to the answer.
     answer = re.sub(rf"^{title}\b(?:\s*[,!:—-]\s*|\s*$)", "", answer, flags=re.I)
     answer = re.sub(rf",\s*{title}(?=[.!?]?(?:\s|$))", "", answer, flags=re.I)
-    return "Arbab, " + answer.strip() if answer.strip() else "Arbab"
+    if not title_for_owner:
+        return answer.strip()
+    return f"{title_for_owner}, {answer.strip()}" if answer.strip() else title_for_owner
 
 LOG = logging.getLogger("gt-twitch-irc")
 IRC_WS = "wss://irc-ws.chat.twitch.tv:443"
@@ -97,6 +100,7 @@ def parse_privmsg(line):
         "chatter_user_login": login.lower(),
         "message": {"text": body},
         "room_id": tags.get("room-id", ""),
+        "emotes": tags.get("emotes", ""),
         "created_utc": created,
         "reply_parent_message_body": tags.get("reply-parent-msg-body", ""),
         "reply_parent_message_id": tags.get("reply-parent-msg-id", ""),
@@ -151,7 +155,9 @@ class IRCAdapter:
             if active:
                 self.channel, self.room_id = login, broadcaster_id
         self.bridge.db.commit()
-        self.track_id = TrackID(self.bridge.db)
+        self.track_id = TrackID(self.bridge.db, owner_id=self.bridge.access.owner_id)
+        self.crowd = Crowd()
+        self.owner_title_count = 0
         self.stream_cache = ("", 0.0)
         self.token_checked_until = 0.0
         self._unknown_session="uncertain-"+uuid4().hex
@@ -165,6 +171,7 @@ class IRCAdapter:
         self.bridge.channel_name = lambda: self.channel
         self.bridge.home_room = lambda: self.channel == self.home_channel
         self.bridge.room_streams = self.room_streams
+        self.bridge.crowd_allowed = self.crowd_allowed
         self.home_broadcaster = self.bridge.access.broadcaster_id
         self._set_broadcaster_scope()
         self.bridge.track_id = self.track_id.identify
@@ -183,6 +190,26 @@ class IRCAdapter:
         scope = self.home_broadcaster if self.channel == self.home_channel else ""
         self.bridge.access.broadcaster_id = scope
         self.bridge.access.invokes.broadcaster_id = scope
+
+    def crowd_allowed(self):
+        return (
+            self.voice_profile() in ("rollers", "afterhours")
+            and bool(self.bridge.live_stream)
+            and time.monotonic() < self.bridge.live_verified_until
+            and not self.bridge.access.muted()
+            and not self.bridge.access.powered_off()
+            and self.bridge.access.invokes.access("crowd-public") is not False
+        )
+
+    async def post_crowd_reaction(self, reply):
+        key = "crowd:" + uuid4().hex
+        self.bridge._crowd_posts.add(key)
+        try:
+            await self.reply(reply, key)
+        except (PermissionError, OSError):
+            pass
+        finally:
+            self.bridge._crowd_posts.discard(key)
 
     def room_streams(self):
         rows = self.bridge.db.execute(
@@ -297,6 +324,7 @@ class IRCAdapter:
                 self.channel, self.room_id = channel, room_id
                 self._set_broadcaster_scope()
                 self.pending_join = None
+                self.crowd.messages.clear()
                 self.stream_metadata = {}
                 self.stream_cache = ("", 0.0)
                 self._unknown_session = "uncertain-" + uuid4().hex
@@ -496,8 +524,11 @@ class IRCAdapter:
             first_saeed_greeting = False
             profile_prefix = ""
             if recipient and recipient[1] == OWNER_TWITCH_ID:
-                profile_prefix = "Arbab,"
-                answer = address_owner(answer).removeprefix("Arbab").lstrip(", ")
+                answer = address_owner(answer, "")
+                if self.channel == self.home_channel:
+                    titles = ("Arbab", "Master", "Bayjan")
+                    profile_prefix = titles[self.owner_title_count % len(titles)] + ","
+                    self.owner_title_count += 1
             elif (self.voice_profile() == RATH and recipient and recipient[1] == SAEED_TWITCH_ID and
                   re.match(r"(?i)^\s*!rr(?:\s|$)", recipient[3] or "")):
                 sent = self.bridge.db.execute(
@@ -705,6 +736,12 @@ class IRCAdapter:
                     self._disconnect_at=None
                 if not await self.bridge.observe_public(payload):continue
                 payload["_observed"]=True
+                if len(self._chat_tasks) < 32 and self.crowd_allowed() and not self.bridge.transcript.is_opted_out(payload["chatter_user_id"]):
+                    reaction = self.crowd.observe(stream, self.voice_profile(), payload)
+                    if reaction:
+                        task = asyncio.create_task(self.post_crowd_reaction(reaction))
+                        self._chat_tasks.add(task)
+                        task.add_done_callback(self._chat_tasks.discard)
                 # Bound queued AI work while still recording every public line.
                 if len(self._chat_tasks)>=32 and not self.bridge.access.is_owner(payload['chatter_user_id']):continue
                 task=asyncio.create_task(self.bridge.on_chat(payload))
