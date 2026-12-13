@@ -43,6 +43,18 @@ class RouterTests(unittest.TestCase):
             with self.assertRaises(PermissionError):authorize(**kw)
         authorize("admin",actor_id="123",owner_id="123",origin="mattermost")
 
+    def test_guest_music_voice_excludes_the_home_persona(self):
+        http = DummyHTTP()
+        router = Router(self.env, self.db, http)
+        asyncio.run(router.complete("what do you think about Eisenkot and MartinKrenk?",
+                                    actor_id="1414798445", voice_profile="rollers"))
+        instruction = http.requests[0]["messages"][0]["content"]
+        self.assertIn("jungle", instruction)
+        self.assertIn("Keep politics neutral", instruction)
+        self.assertNotIn("Martin", instruction)
+        self.assertNotIn("Eisenkot", instruction)
+        self.assertNotIn("Rathbone", instruction)
+
     def test_evidence_required(self):
         with self.assertRaises(ValueError):
             asyncio.run(Router(self.env,self.db,DummyHTTP()).complete("is this true?",tier="research"))

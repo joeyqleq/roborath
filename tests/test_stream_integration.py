@@ -250,6 +250,51 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.bot.transcript.delete_message('second-long-ago')
         self.assertIn('1 captured messages, 3 words',self.bot.transcript.activity_question('stream-one','how many words did viewerx say?'))
 
+    async def test_move_while_dead_persists_room_and_waits_for_verified_ack(self):
+        from unittest.mock import AsyncMock
+        home = self.adapter.channel
+        self.bot.access.set_power(OWNER, "dead-before-move", True)
+        self.adapter.lookup_login = AsyncMock(return_value=("9999", "bass_room"))
+        command = self.event("move-room", "!rr move to bass_room", OWNER)
+        await self.adapter.channel_control(self.event("viewer-move", "!rr move to bass_room", VIEWER))
+        self.assertEqual(self.frames, [])
+        await self.adapter.channel_control(command)
+        self.assertEqual(self.frames, ["JOIN #bass_room\r\n"])
+        await self.adapter._complete_join("bass_room", "1234")
+        self.assertEqual(self.adapter.channel, home)
+        await self.adapter._complete_join("bass_room", "9999")
+        self.assertEqual(self.frames[-1], f"PART #{home}\r\n")
+        self.assertEqual(self.adapter.voice_profile(), "neutral")
+        self.assertTrue(self.bot.access.powered_off())
+        self.assertEqual(self.bot.db.execute("SELECT channel FROM rr_channel_settings WHERE active=1").fetchone(), ("bass_room",))
+
+    async def test_guest_room_does_not_recall_or_clear_home_transcripts(self):
+        from datetime import timedelta
+        now = datetime.now(timezone.utc)
+        self.adapter.room_id = "1111"
+        self.bot.transcript.observe_stream("home-old", "1111", now - timedelta(days=1))
+        self.bot.transcript.observe_stream("guest-old", "2222", now - timedelta(days=2))
+        self.bot.transcript.record("home-old", "home-msg", VIEWER, "viewerx", "home discussion")
+        self.bot.transcript.record("guest-old", "guest-msg", VIEWER, "viewerx", "guest discussion")
+        self.bot.db.execute("UPDATE transcript_sessions SET stream_ended_utc=last_observed_utc")
+        self.bot.db.commit()
+        self.adapter.channel, self.adapter.room_id = "guest_dj", "2222"
+        self.assertEqual(self.bot.requested_history_stream("recap last stream", "current"), "guest-old")
+        self.adapter.clear_room_chat(VIEWER)
+        self.assertIsNotNone(self.bot.db.execute("SELECT 1 FROM transcript_messages WHERE message_id='home-msg'").fetchone())
+        self.assertIsNone(self.bot.db.execute("SELECT 1 FROM transcript_messages WHERE message_id='guest-msg'").fetchone())
+
+    async def test_track_id_viewer_does_not_spend_chat_invokes(self):
+        import time
+        from unittest.mock import AsyncMock
+        self.bot.access.invokes.apply(OWNER, "track-grant", [VIEWER], "set", 5, "stream-one")
+        self.bot.live_stream = {"id": "stream-one"}
+        self.bot.live_verified_until = time.monotonic() + 60
+        self.bot.track_id = AsyncMock(return_value="Artist / Track | 2026 | Label")
+        await self.bot.on_chat(self.event("track1", "track ID", VIEWER))
+        self.assertIn("Artist / Track", self.frames[-1])
+        self.assertEqual(self.bot.db.execute("SELECT count(*) FROM rr_invoke_usage WHERE message_id='track1'").fetchone()[0], 0)
+
     async def test_die_persists_and_only_owner_rise_replies(self):
         from access_control import TestAccess
         await self.bot.on_chat(self.event("power-die", "!rr die", OWNER))
@@ -302,7 +347,7 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_prior_stream_summary_selects_only_explicit_closed_stream(self):
         from datetime import timedelta
         now=datetime.now(timezone.utc)
-        self.bot.transcript.observe_stream('prior-stream','broadcaster',now-timedelta(days=1))
+        self.bot.transcript.observe_stream('prior-stream',self.adapter.room_id or None,now-timedelta(days=1))
         self.bot.db.execute("UPDATE transcript_sessions SET stream_ended_utc=? WHERE stream_id='prior-stream'",((now-timedelta(hours=1)).isoformat(),))
         self.bot.transcript.record('prior-stream','prior-chat',VIEWER,'viewerx','Prior stream topic',now-timedelta(days=1))
         self.bot.transcript.record('stream-one','current-chat',VIEWER,'viewerx','Current stream topic',now)

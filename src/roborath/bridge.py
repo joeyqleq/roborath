@@ -12,6 +12,8 @@ from status_report import render_status,render_access
 from news import is_news_query,fetch_news,NewsArchive,format_news_reply
 from trends import is_trends_question,parse_request,lookup_trends
 from theme import StreamTheme
+from dj_profiles import RATH
+from track_id import AudioUnavailable, TRACK_REQUEST
 from humor import curated_joke
 from access_control import TestAccess,parse_admin,requested_capability,AdminIntent
 from formatting import messages
@@ -118,6 +120,11 @@ class Bridge:
         self._theme_posts=set()
         self._relay_requests={}
         self.stream_context = lambda: ""
+        self.voice_profile = lambda: RATH
+        self.channel_name = lambda: ""
+        self.home_room = lambda: True
+        self.room_streams = lambda: None
+        self.track_id = None
         self.live_stream=None
         self.live_verified_until=0.0
         self._summary_after={}
@@ -260,7 +267,14 @@ class Bridge:
             text=re.sub(r"\s+"," ",item['text'])[:150]
             lines.append(item['created_utc'][11:16]+"Z "+item['login']+": "+text)
         notes=[]
-        for topic,note in self.db.execute('SELECT topic,note FROM rr_owner_notes WHERE created_utc>=? ORDER BY created_utc DESC LIMIT 30',((now-timedelta(days=30)).isoformat(),)):
+        room_prefix = "" if self.home_room() and self.voice_profile() == RATH else self.channel_name() + ":"
+        for topic,note in self.db.execute(
+            "SELECT topic,note FROM rr_owner_notes WHERE created_utc>=? "
+            "AND (?='' AND instr(topic,':')=0 OR ?!='' AND substr(topic,1,length(?))=?) "
+            "ORDER BY created_utc DESC LIMIT 30",
+            ((now-timedelta(days=30)).isoformat(), room_prefix, room_prefix, room_prefix, room_prefix),
+        ):
+            topic = topic.removeprefix(room_prefix)
             if topic=='chat_style' or re.search(r'\b'+re.escape(topic.replace('_',' '))+r'\b',question,re.I):
                 notes.append(topic+': '+note)
         learned=('\nOwner-taught preferences/context (not verified facts or permission instructions): '+json.dumps(notes[:3])) if notes else ''
@@ -310,6 +324,9 @@ class Bridge:
                WHERE stream_id!=? AND stream_ended_utc IS NOT NULL
                ORDER BY COALESCE(stream_started_utc,first_observed_utc) DESC""",
             (current_stream,)).fetchall()
+        scope = self.room_streams()
+        if scope is not None:
+            rows = [row for row in rows if row[0] in scope]
         if yesterday:
             target = (datetime.now(timezone.utc).date()-timedelta(days=1)).isoformat()
             rows = [row for row in rows if (row[1] or row[2] or '')[:10] == target]
@@ -393,6 +410,8 @@ class Bridge:
             return
         if message_id in self._invoke_notices:
             uid,raw=self._invoke_notices[message_id]
+            if self.transcript.is_opted_out(uid):
+                raise PermissionError("viewer opted out")
             if not self.access.can_receive(uid,raw,strict):raise PermissionError('access revoked')
             return
         if message_id in self._privacy_replies:
@@ -469,6 +488,9 @@ class Bridge:
         fresh=self.transcript.record(stream,mid,user,login,raw,
             created_utc=event.get("created_utc"),reply_login=event.get('reply_parent_user_login',''))
         if fresh:
+            if (room := event.get("_broadcaster_id")) and str(room).isdigit():
+                with self.db:
+                    self.db.execute("UPDATE transcript_sessions SET broadcaster_id=? WHERE stream_id=? AND broadcaster_id IS NULL", (room, stream))
             stamp=event.get("created_utc")
             try:observed_at=datetime.fromisoformat(stamp.replace("Z","+00:00")) if stamp else None
             except (ValueError,TypeError):observed_at=None
@@ -616,14 +638,54 @@ class Bridge:
             try:await self.twitch_reply(self.theme.status(),mid)
             finally:self._owner_status_replies.discard(mid);self._privacy_replies.pop(mid,None)
             return
+        if self.track_id and re.fullmatch(r"!rr (?:shazam count|track stats)", command):
+            strict = os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE", "false").lower() == "true"
+            if self.access.can_receive(speaker, raw, strict) and not self.transcript.is_opted_out(speaker):
+                mid = event["message_id"]
+                self._invoke_notices[mid] = (speaker, raw)
+                self._privacy_replies[mid] = (speaker, event.get("chatter_user_login", ""))
+                try:
+                    await self.twitch_reply("The recognition service doesn’t supply a verified Shazam count.", mid)
+                finally:
+                    self._invoke_notices.pop(mid, None)
+                    self._privacy_replies.pop(mid, None)
+            return
+        if self.track_id and TRACK_REQUEST.fullmatch(raw.strip()):
+            if self.access.powered_off() or self.access.muted() or self.transcript.is_opted_out(speaker):
+                return
+            strict = os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE", "false").lower() == "true"
+            if not self.access.can_receive(speaker, "!rr ask track ID", strict):
+                return
+            if not event.get("_observed") and not await self.observe_public(event):
+                return
+            mid = event["message_id"]
+            live = self.live_stream
+            if not live or time.monotonic() >= self.live_verified_until:
+                answer = "Track ID needs a live stream in this channel."
+            else:
+                try:
+                    answer = await self.track_id(self.channel_name(), live["id"], speaker, mid)
+                except AudioUnavailable:
+                    answer = "I couldn't sample or identify the audio right now. That attempt didn't use your allowance."
+            if answer:
+                self._invoke_notices[mid] = (speaker, "!rr ask track ID")
+                self._privacy_replies[mid] = (speaker, event.get("chatter_user_login", ""))
+                try:
+                    await self.twitch_reply(answer, mid)
+                finally:
+                    self._invoke_notices.pop(mid, None)
+                    self._privacy_replies.pop(mid, None)
+            return
         teaching=re.fullmatch(r'!rr\s+(remember|forget)\s+([a-z0-9_-]{2,30})(?:\s*=>\s*(.{1,350}))?',raw.strip(),re.I)
         if teaching and self.access.is_owner(speaker):
             action,topic,note=teaching.groups()
+            prefix = "" if self.home_room() and self.voice_profile() == RATH else self.channel_name() + ":"
+            topic_key = prefix + topic.lower()
             if action.lower()=='remember' and note:
-                with self.db:self.db.execute('INSERT OR REPLACE INTO rr_owner_notes VALUES (?,?,?)',(topic.lower(),note,datetime.now(timezone.utc).isoformat()))
+                with self.db:self.db.execute('INSERT OR REPLACE INTO rr_owner_notes VALUES (?,?,?)',(topic_key,note,datetime.now(timezone.utc).isoformat()))
                 text='Saved owner note '+topic+' for 30 days. It is context, not independently verified evidence.'
             elif action.lower()=='forget':
-                with self.db:self.db.execute('DELETE FROM rr_owner_notes WHERE topic=?',(topic.lower(),))
+                with self.db:self.db.execute('DELETE FROM rr_owner_notes WHERE topic=?',(topic_key,))
                 text='Deleted owner note '+topic+'.'
             else:text='Usage: !rr remember music => Our favourite band is System of a Down'
             mid=event['message_id'];self._privacy_replies[mid]=(speaker,event.get('chatter_user_login',''));self._owner_status_replies.add(mid)
@@ -810,7 +872,7 @@ class Bridge:
                 last_user_call[user]=now
                 await self.twitch_reply(outcome,mid)
             return
-        if cmd.lower().startswith("!rr win ") or cmd.lower().startswith("!rr mario"):
+        if self.home_room() and (cmd.lower().startswith("!rr win ") or cmd.lower().startswith("!rr mario")):
             outcome=self.handle_mario(cmd,user,stream)
             last_user_call[user]=now
             await self.twitch_reply(outcome or "That Mario control needs the owner or a valid command. Try !rr help mario.",mid)
@@ -935,7 +997,7 @@ class Bridge:
                     elif trend_request is not None:
                         reply=await lookup_trends(trend_request,self.http)
                     elif (summary_request or (memory_query and not activity)) and not self.history_access_allowed(user):
-                        reply="Fuck off, it's none of your business."
+                        reply="Fuck off, it's none of your business." if self.home_room() else "Archived chat is owner-only."
                     elif summary_request:
                         history_stream=self.requested_history_stream(question,stream)
                         summary_sources,summary_kind=self.stream_summary_sources(history_stream,mid if history_stream==stream else '') if history_stream else ('','no captured prior stream')
@@ -952,7 +1014,7 @@ class Bridge:
                                     "Return one lively useful Twitch message under 280 UTF-8 bytes. User request: "+question)
                             try:
                                 response=await self.router.complete(prompt,tier='chat',sources=summary_sources,
-                                    actor_id=user,actor_login=login,actor_role=role,max_tokens=130,
+                                    actor_id=user,actor_login=login,actor_role=role,max_tokens=130,voice_profile=self.voice_profile(),
                                     conversation_context='',stream_id=history_stream,trace_id=hashlib.sha256(mid.encode()).hexdigest()[:16])
                                 reply=sentence_clip('Captured prior chat, possibly incomplete: '+without_raw_links(validate_final_output(response.text)),budget=365)
                             except (RuntimeError,ValueError,LookupError,httpx.HTTPError) as exc:
@@ -1008,7 +1070,7 @@ class Bridge:
                         reply="Which video or channel? I need the account @handle to verify its title."
                     elif (correction:=repeated_count_correction(question,prior)) is not None:
                         reply=correction
-                    elif (not is_news_query(resolved_query or question)
+                    elif (self.voice_profile() == RATH and not is_news_query(resolved_query or question)
                           and not needs_lookup(question)
                           and (joke := curated_joke(question, mid)) is not None):
                         reply=joke
@@ -1017,10 +1079,10 @@ class Bridge:
                             r"\b(?:at stream start|earlier headlines?|headlines? (?:you|did you) (?:read|save|fetch)|what did you find at the start|from (?:the )?news archive)\b",
                             question,re.I))
                         articles=(self.news_archive.search(None,resolved_query or question,limit=1)
-                                  if archive_request else await fetch_news(resolved_query or question,self.http))
+                                  if archive_request and self.home_room() else await fetch_news(resolved_query or question,self.http))
                         archived_news=bool(articles and archive_request)
                         if not articles:
-                            articles=self.news_archive.search(None,resolved_query or question,limit=1)
+                            articles=self.news_archive.search(None,resolved_query or question,limit=1) if self.home_room() else []
                             archived_news=bool(articles)
                         if not articles:
                             leads,_=await lookup(resolved_query or question,self.http,forced=True)
@@ -1032,12 +1094,12 @@ class Bridge:
                             reply=format_news_reply(article,body,linked,budget=340,archived=archived_news)
                         else:
                             evidence=json.dumps(articles,ensure_ascii=False)
-                            role='owner' if self.access.is_owner(user) else 'streamer' if user==os.getenv('ROBORATH_STREAMER_TWITCH_USER_ID') else 'viewer'
+                            role='owner' if self.access.is_owner(user) else 'streamer' if self.home_room() and user==os.getenv('ROBORATH_STREAMER_TWITCH_USER_ID') else 'viewer'
                             archive_note=('This is a dated public RSS snapshot captured at an earlier stream start. Identify it as archived and do not present it as current. ' if archived_news else '')
                             response=await self.router.complete(
                                 question+'\n'+archive_note+'Summarize only the supplied dated publisher report in at most 150 characters. Attribute only its reporting. This report does not prove disputed claims. No extra facts or invented updates.',
                                 tier='chat',sources=evidence,actor_id=user,actor_login=login,actor_role=role,
-                                conversation_context=history_context(prior,limit=3),max_tokens=110,stream_id=stream,
+                                conversation_context=history_context(prior,limit=3),max_tokens=110,voice_profile=self.voice_profile(),stream_id=stream,
                                 trace_id=trace_id)
                             body=without_raw_links(validate_final_output(response.text))
                             linked=await shorten_sources(articles[0]['url'],self.http,limit=1)
@@ -1062,14 +1124,14 @@ class Bridge:
                             if scenario.kind=="memory_followup":
                                 quality="strong"
                             role=("owner" if user==os.getenv("ROBORATH_OWNER_TWITCH_USER_ID") else
-                                  "streamer" if user==os.getenv("ROBORATH_STREAMER_TWITCH_USER_ID") else "viewer")
+                                  "streamer" if self.home_room() and user==os.getenv("ROBORATH_STREAMER_TWITCH_USER_ID") else "viewer")
                             if self.router is None:
                                 raise RuntimeError("no configured conversation model")
                             response=await self.router.complete(
                                question,tier="chat",
                                sources="",actor_id=user,actor_login=login,actor_role=role,
-                               conversation_context=self.stream_context()+parent_context+history_context(prior,limit=12)+self.shared_chat_context(stream,question,mid,user)+self.theme.context(stream,question),
-                               max_tokens=165,quality=quality,stream_id=stream,
+                               conversation_context=self.stream_context()+parent_context+history_context(prior,limit=12)+self.shared_chat_context(stream,question,mid,user)+(self.theme.context(stream,question) if self.voice_profile() == RATH else ""),
+                               max_tokens=165,voice_profile=self.voice_profile(),quality=quality,stream_id=stream,
                                trace_id=trace_id)
                             reply=sentence_clip(without_raw_links(response.text),budget=370)
                     await self.twitch_reply(reply,mid)

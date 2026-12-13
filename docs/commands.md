@@ -154,3 +154,12 @@ RoboRath addresses joeyleq as Arbab. SaeedMSR's first successful socket send in 
 Use `!rr how many words have I said?` for your own totals or `!rr leaderboard by characters` for the stream ranking. For older conversations, the operator can use `!rr summarize our entire chat so far`. Only authenticated Joeyleq can access the archive. Giving someone invokes does not give them archive access.
 
 Use Twitch’s **Reply** button on a RoboRath message to continue without typing `!rr`. The follow-up uses the same invoke allowance and permissions as ordinary chat. RoboRath sends its answer as a Twitch reply.
+
+## Visiting music channels
+
+- `!rr move to twitch_login` from the channel RoboRath currently occupies. Only verified joeyleq may move it. After Twitch acknowledges the destination, RoboRath leaves the previous room and remembers the destination across restarts. A move while powered off is silent. Send `!rr rise` in the destination to resume.
+- `!rr profile status` shows the voice. `!rr profile rollers` selects jungle and D&B. `!rr profile afterhours` selects techno and house. `!rr profile neutral` selects neutral guest chat. `!rr profile rath` selects the original voice. `!rr profile auto` picks from the live title, category and tags, with neutral as the fallback in guest rooms. Overrides are per channel and only joeyleq can change them.
+- `track ID`, `!rr track ID`, or `!rr what is this song?` samples the currently joined public stream on ORA3. It returns the matched artist, title and mix wording, and release date and label when supplied for that match. Every account, including the operator, has two recognition attempts per rolling 24 hours, separate from regular invokes. Unavailable capture or provider errors refund the attempt. A completed no-match uses the attempt. Audio is held in memory only.
+- `!rr shazam count` reports whether a verified cross-platform recognition count is available. The current recognition service does not supply one.
+
+Guest chat keeps the usual viewer invoke pool, public-chat context and owner-only archives. The bot uses Twitch IRC for chat and Helix for live metadata. Track recognition uses Streamlink, FFmpeg and ShazamIO on the host. Install the project's `music` extra and the system FFmpeg package on new hosts. DJ streams with overlapping records, effects, pitch shifts or unreleased cuts can return no match or the underlying original.

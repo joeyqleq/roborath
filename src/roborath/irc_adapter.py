@@ -23,10 +23,12 @@ import httpx
 from websockets.asyncio.client import connect
 from bridge import Bridge, clean_request, DB_PATH
 from archive_pipeline import ArchivePipeline
+from dj_profiles import RATH, PROFILES, automatic_profile, profile_name
+from track_id import TrackID
 from access_control import requested_capability
 from twitch_auth import access_token
 from formatting import validate_final_output, sentence_clip
-from analytics import record_reply as analytics_record_reply, remove_user as analytics_remove_user
+from analytics import record_reply as analytics_record_reply
 from policy import OWNER_TWITCH_ID
 from user_profiles import SAEED_FIRST_GREETING, SAEED_RETURN_GREETING
 
@@ -103,12 +105,16 @@ def parse_privmsg(line):
     }
 
 
-def sanitize_public_reply(answer: str, login: str = "") -> str:
+def sanitize_public_reply(answer: str, login: str = "", *, music_emotes: bool = False) -> str:
     """Strip model hype, duplicate speaker mentions, and decorative clutter."""
     answer=re.sub(r"\s+", " ", validate_final_output(answer).replace("\ufffc", " ")).strip()
     # Twitch's IRC chat is a public one-line plain-text surface.
     answer=re.sub(r"(?<!\S)#[A-Za-z][A-Za-z0-9_]*\b", "", answer)
-    answer=re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]", "", answer)
+    emote = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]")
+    found = next((char for char in answer if char in "🔥💃🕺🎶"), "") if music_emotes else ""
+    answer = emote.sub("", answer)
+    if found:
+        answer = answer.rstrip() + " " + found
     answer="".join(ch for ch in answer if unicodedata.category(ch) not in ("Cc","Cf") or ch==" ")
     if re.fullmatch(r"[a-z0-9_]{3,25}",login or "",re.I):
         identity=re.escape(login)
@@ -129,7 +135,23 @@ class IRCAdapter:
         self.send_lock = asyncio.Lock()
         self.last_send = 0.0
         self.room_id = os.getenv("TWITCH_BROADCASTER_USER_ID", "")
+        self.channel = CHANNEL
+        self.home_channel = CHANNEL
         self.stream_metadata = {}
+        self.profile_overrides = {}
+        self.pending_join = None
+        self.move_timeout = None
+        self.bridge.db.execute("""CREATE TABLE IF NOT EXISTS rr_channel_settings
+            (channel TEXT PRIMARY KEY, broadcaster_id TEXT NOT NULL, profile TEXT NOT NULL,
+             active INTEGER NOT NULL DEFAULT 0)""")
+        for login, broadcaster_id, profile, active in self.bridge.db.execute(
+            "SELECT channel,broadcaster_id,profile,active FROM rr_channel_settings"
+        ):
+            self.profile_overrides[login] = profile
+            if active:
+                self.channel, self.room_id = login, broadcaster_id
+        self.bridge.db.commit()
+        self.track_id = TrackID(self.bridge.db)
         self.stream_cache = ("", 0.0)
         self.token_checked_until = 0.0
         self._unknown_session="uncertain-"+uuid4().hex
@@ -139,6 +161,13 @@ class IRCAdapter:
         self._next_archive_retry=0.0
         self._disconnect_at=None
         self.bridge.stream_context = self.stream_context
+        self.bridge.voice_profile = self.voice_profile
+        self.bridge.channel_name = lambda: self.channel
+        self.bridge.home_room = lambda: self.channel == self.home_channel
+        self.bridge.room_streams = self.room_streams
+        self.home_broadcaster = self.bridge.access.broadcaster_id
+        self._set_broadcaster_scope()
+        self.bridge.track_id = self.track_id.identify
         self.bridge.twitch_reply = self.reply
         self.bridge.stream_id = self.stream_id
         self.bridge.lookup_twitch_login = self.lookup_login
@@ -148,6 +177,133 @@ class IRCAdapter:
             """CREATE TABLE IF NOT EXISTS rr_profile_greetings
                (twitch_user_id TEXT PRIMARY KEY, first_sent_utc TEXT NOT NULL)""")
         self.bridge.db.commit()
+
+    def _set_broadcaster_scope(self):
+        # Guest rooms use viewer quotas for everyone except the operator.
+        scope = self.home_broadcaster if self.channel == self.home_channel else ""
+        self.bridge.access.broadcaster_id = scope
+        self.bridge.access.invokes.broadcaster_id = scope
+
+    def room_streams(self):
+        rows = self.bridge.db.execute(
+            "SELECT stream_id,broadcaster_id FROM transcript_sessions"
+        )
+        return {stream for stream, broadcaster in rows
+                if (self.room_id and broadcaster == self.room_id) or
+                (self.channel == self.home_channel and not broadcaster)}
+
+    def clear_room_chat(self, user_id):
+        streams = self.room_streams()
+        with self.bridge.db:
+            for stream in streams:
+                if not user_id:
+                    self.bridge.transcript.delete_stream(stream)
+                else:
+                    self.bridge.transcript.delete_user(user_id, stream_id=stream)
+                for table in ("chat_events", "activity_buckets", "activity_message_ids", "activity_reply_ids"):
+                    if user_id:
+                        self.bridge.db.execute(f"DELETE FROM {table} WHERE stream_id=? AND twitch_user_id=?",
+                                               (stream, user_id))
+                    else:
+                        self.bridge.db.execute(f"DELETE FROM {table} WHERE stream_id=?", (stream,))
+            if user_id:
+                self.bridge.redact_stream_replies(streams)
+
+    def voice_profile(self):
+        override = self.profile_overrides.get(self.channel, "auto")
+        return (automatic_profile(self.channel, self.home_channel, self.stream_metadata)
+                if override == "auto" else override)
+
+    async def channel_control(self, payload):
+        """Handle channel/profile commands in receive order, before AI routing."""
+        raw = payload["message"]["text"].strip().casefold()
+        match = re.fullmatch(r"!rr\s+(move(?:\s+to)?|profile)\s+([@a-z0-9_-]+)", raw)
+        if not match:
+            return False
+        if not self.bridge.access.is_owner(payload["chatter_user_id"]):
+            return True
+        move = match[1].startswith("move")
+        target = match[2].lstrip("@")
+        if self.bridge.access.powered_off() and not move:
+            return True
+
+        async def confirm(body):
+            mid = payload["message_id"]
+            self.bridge._owner_status_replies.add(mid)
+            self.bridge._privacy_replies[mid] = (payload["chatter_user_id"], payload["chatter_user_login"])
+            try:
+                await self.reply(body, mid)
+            finally:
+                self.bridge._owner_status_replies.discard(mid)
+                self.bridge._privacy_replies.pop(mid, None)
+
+        if not move:
+            name = profile_name(target)
+            if name == "status":
+                await confirm(f"{self.channel} | profile {self.voice_profile()}.")
+            elif name in PROFILES or name in (RATH, "auto"):
+                self.profile_overrides[self.channel] = name
+                with self.bridge.db:
+                    self.bridge.db.execute("""INSERT INTO rr_channel_settings(channel,broadcaster_id,profile)
+                        VALUES(?,?,?) ON CONFLICT(channel) DO UPDATE SET profile=excluded.profile""",
+                        (self.channel, self.room_id, name))
+                await confirm(f"{self.channel} | profile {self.voice_profile()}.")
+            else:
+                await confirm("Profiles: rath, rollers, afterhours, neutral, auto.")
+            return True
+        if self.pending_join or target == self.channel:
+            if not self.bridge.access.powered_off():
+                await confirm("Already there." if target == self.channel else "A channel move is already pending.")
+            return True
+        try:
+            broadcaster_id, login = await self.lookup_login(target)
+        except (ValueError, LookupError, PermissionError, httpx.HTTPError):
+            if not self.bridge.access.powered_off():
+                await confirm("I couldn't verify that Twitch login.")
+            return True
+        if not self.bridge.access.powered_off():
+            await confirm(f"Trying {login}.")
+        await self.ws.send(f"JOIN #{login}\r\n")
+        self.pending_join = (login, broadcaster_id)
+        self.move_timeout = asyncio.create_task(self._expire_join(login))
+        return True
+
+    async def _expire_join(self, channel):
+        await asyncio.sleep(12)
+        if self.pending_join and self.pending_join[0] == channel:
+            self.pending_join = None
+            LOG.warning("Twitch did not acknowledge destination #%s", channel)
+            if self.ws:
+                with contextlib.suppress(Exception):
+                    await self.ws.send(f"PART #{channel}\r\n")
+
+    async def _complete_join(self, channel, room_id):
+        if self.pending_join != (channel, room_id):
+            return
+        if self.move_timeout:
+            self.move_timeout.cancel()
+        for task in list(self._chat_tasks):
+            task.cancel()
+        if self._chat_tasks:
+            await asyncio.gather(*self._chat_tasks, return_exceptions=True)
+        async with self._stream_lock:
+            async with self.send_lock:
+                previous = self.channel
+                with self.bridge.db:
+                    self.bridge.db.execute("UPDATE rr_channel_settings SET active=0 WHERE active=1")
+                    self.bridge.db.execute("""INSERT INTO rr_channel_settings VALUES(?,?,?,1)
+                        ON CONFLICT(channel) DO UPDATE SET broadcaster_id=excluded.broadcaster_id,active=1""",
+                        (channel, room_id, self.profile_overrides.get(channel, "auto")))
+                self.channel, self.room_id = channel, room_id
+                self._set_broadcaster_scope()
+                self.pending_join = None
+                self.stream_metadata = {}
+                self.stream_cache = ("", 0.0)
+                self._unknown_session = "uncertain-" + uuid4().hex
+                self.bridge.live_stream = None
+                self.bridge.live_verified_until = 0
+                await self.ws.send(f"PART #{previous}\r\n")
+        LOG.info("Twitch move acknowledged #%s", channel)
 
     def stream_context(self):
         metadata = self.stream_metadata
@@ -222,23 +378,27 @@ class IRCAdapter:
                             "title": str(details.get("title", ""))[:300],
                             "category": str(details.get("game_name", ""))[:120],
                             "captured_at": started or "",
+                            "tags": " ".join(str(tag) for tag in details.get("tags") or [])[:180],
                         }
                         previous=self.bridge.live_stream
                         self.bridge.live_stream={"id":identity,"started_at":started}
                         self.bridge.live_verified_until=time.monotonic()+60
-                        self.bridge.theme.observe(identity,True)
+                        if self.channel == self.home_channel and self.voice_profile() == RATH:
+                            self.bridge.theme.observe(identity,True)
                         self.bridge.transcript.observe_stream(identity,self.room_id,started)
                         if started:
                             self.bridge.notifications.start_stream(identity,datetime.fromisoformat(started.replace("Z","+00:00")))
                         if not previous or previous.get("id")!=identity:
-                            await self.bridge.on_stream_started(identity,started)
+                            if self.channel == self.home_channel:
+                                await self.bridge.on_stream_started(identity,started)
                         self.stream_cache = (identity, time.monotonic() + 60)
                         return identity
                     if self.bridge.live_stream:
                         self.bridge.notifications.end_stream(self.bridge.live_stream["id"])
                     self.bridge.live_stream=None
+                    self.stream_metadata = {}
                     self.bridge.live_verified_until=0.0
-                    identity="offline-"+CHANNEL+"-"+datetime.now(timezone.utc).strftime("%Y%m%d")
+                    identity="offline-"+self.channel+"-"+datetime.now(timezone.utc).strftime("%Y%m%d")
                     self.stream_cache=(identity,time.monotonic()+60)
                     return identity
             except (httpx.HTTPError, ValueError, KeyError) as exc:
@@ -297,7 +457,7 @@ class IRCAdapter:
         Reject unknown or mismatched names. Never use chat-supplied display
         names or numeric user IDs as authorization evidence.
         """
-        if not re.fullmatch(r"[a-z][a-z0-9_]{2,24}",login or ""):
+        if not re.fullmatch(r"[a-z0-9_]{3,25}",login or ""):
             raise ValueError("invalid Twitch login")
         if not CLIENT_ID or not self.token:
             raise PermissionError("no authenticated Twitch API session")
@@ -331,14 +491,14 @@ class IRCAdapter:
                 (message_id,)).fetchone()
             login = row[0] if row else self.bridge._privacy_replies.get(message_id,("",""))[1]
             recipient=row
-        answer=sanitize_public_reply(answer,login)
+        answer=sanitize_public_reply(answer,login,music_emotes=self.voice_profile() in ("rollers", "afterhours"))
         async with self.send_lock:
             first_saeed_greeting = False
             profile_prefix = ""
             if recipient and recipient[1] == OWNER_TWITCH_ID:
                 profile_prefix = "Arbab,"
                 answer = address_owner(answer).removeprefix("Arbab").lstrip(", ")
-            elif (recipient and recipient[1] == SAEED_TWITCH_ID and
+            elif (self.voice_profile() == RATH and recipient and recipient[1] == SAEED_TWITCH_ID and
                   re.match(r"(?i)^\s*!rr(?:\s|$)", recipient[3] or "")):
                 sent = self.bridge.db.execute(
                     "SELECT 1 FROM rr_profile_greetings WHERE twitch_user_id=?",
@@ -360,7 +520,7 @@ class IRCAdapter:
             self.bridge.authorize_reply(message_id)
             reference = message_id if re.fullmatch(r"[A-Za-z0-9-]{1,90}", message_id) else ""
             tag = "@reply-parent-msg-id=" + reference + " " if reference and threaded else ""
-            await self.ws.send(tag + "PRIVMSG #" + CHANNEL + " :" + answer + "\r\n")
+            await self.ws.send(tag + "PRIVMSG #" + self.channel + " :" + answer + "\r\n")
             self.last_send = time.monotonic()
             if first_saeed_greeting:
                 # IRC confirms local socket acceptance only, not Twitch delivery.
@@ -399,6 +559,9 @@ class IRCAdapter:
                 self.bridge.prune()
                 self._poll_archives()
                 stream=await self.stream_id()
+                if self.channel != self.home_channel or self.voice_profile() != RATH:
+                    await asyncio.sleep(10)
+                    continue
                 strict=os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE","false").lower()=="true"
                 live=bool(self.bridge.live_stream and time.monotonic()<self.bridge.live_verified_until)
                 # This scoped campaign has explicit owner authorization for
@@ -444,8 +607,8 @@ class IRCAdapter:
                     await ws.send("PASS oauth:" + self.token + "\r\n")
                     await ws.send("NICK " + NICK + "\r\n")
                     await ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands\r\n")
-                    await ws.send("JOIN #" + CHANNEL + "\r\n")
-                    LOG.info("Connecting to Twitch channel %s as normal viewer", CHANNEL)
+                    await ws.send("JOIN #" + self.channel + "\r\n")
+                    LOG.info("Connecting to Twitch channel %s as normal viewer", self.channel)
                     reminder_task=asyncio.create_task(self.reminder_loop())
                     try:
                         await self.read_irc(ws)
@@ -460,6 +623,9 @@ class IRCAdapter:
                 LOG.warning("IRC transport disconnected (%s); reconnecting", type(exc).__name__)
             finally:
                 self.ws = None
+                self.pending_join = None
+                if self.move_timeout:
+                    self.move_timeout.cancel()
                 self.bridge.live_verified_until=0.0
                 self._unknown_session="uncertain-"+uuid4().hex
                 self.stream_cache=("",0.0)
@@ -487,14 +653,19 @@ class IRCAdapter:
                 if "Login authentication failed" in line:
                                 raise PermissionError("Twitch rejected IRC login")
                 if "You are permanently banned" in line:
-                                raise PermissionError("Account banned from channel")
+                    if f" NOTICE #{self.channel} " in line:
+                        raise PermissionError("Account banned from channel")
+                    continue
                 if " PRIVMSG #" not in line:
-                    if " ROOMSTATE #" + CHANNEL in line and line.startswith("@"):
+                    if " ROOMSTATE #" in line and line.startswith("@"):
                         room = parse_tags(line[1:].split(" ", 1)[0]).get("room-id", "")
-                        if room.isdigit() and room != self.room_id:
+                        name = line.split(" ROOMSTATE #", 1)[1].split(" ", 1)[0].lower()
+                        if self.pending_join and name == self.pending_join[0] and room.isdigit():
+                            await self._complete_join(name, room)
+                        elif name == self.channel and room.isdigit() and room != self.room_id:
                             self.room_id = room
                             self.stream_cache = ("", 0.0)
-                    elif " CLEARMSG #" in line and line.startswith("@"):
+                    elif f" CLEARMSG #{self.channel} " in line and line.startswith("@") and not self.bridge.access.powered_off():
                         tags=parse_tags(line[1:].split(" ",1)[0])
                         mid=tags.get("target-msg-id")
                         if mid:
@@ -503,42 +674,32 @@ class IRCAdapter:
                             with self.bridge.db:
                                 self.bridge.db.execute("DELETE FROM chat_events WHERE message_id=?",(mid,))
                                 if row:self.bridge.redact_stream_replies([row[0]])
-                    elif " CLEARCHAT #" in line and line.startswith("@"):
-                        tags=parse_tags(line[1:].split(" ",1)[0])
-                        uid=tags.get("target-user-id")
-                        if uid:
-                            # A moderation deletion erases existing text, without
-                            # permanently opting the account out of future capture.
-                            affected=self.bridge.transcript.delete_user(uid)
-                            with self.bridge.db:
-                                self.bridge.db.execute("DELETE FROM chat_events WHERE twitch_user_id=?",(uid,))
-                                self.bridge.redact_stream_replies(affected)
-                                analytics_remove_user(self.bridge.db,uid)
-                        elif CHANNEL and (" CLEARCHAT #"+CHANNEL) in line:
-                            # Twitch full-chat clear: erase every captured stream
-                            # for this one-channel database, including derived data.
-                            streams=[r[0] for r in self.bridge.db.execute("SELECT stream_id FROM transcript_sessions")]
-                            for sid in streams:self.bridge.transcript.delete_stream(sid)
-                            with self.bridge.db:
-                                self.bridge.db.execute("DELETE FROM chat_events")
-                                self.bridge.db.execute("DELETE FROM activity_buckets")
-                                self.bridge.db.execute("DELETE FROM activity_message_ids")
-                                self.bridge.db.execute("DELETE FROM activity_reply_ids")
+                    elif f" CLEARCHAT #{self.channel} " in line and line.startswith("@") and not self.bridge.access.powered_off():
+                        tags = parse_tags(line[1:].split(" ", 1)[0])
+                        self.clear_room_chat(tags.get("target-user-id"))
                     continue
                 event = parse_privmsg(line)
                 if not event:
                     continue
                 incoming_channel, payload = event
-                if incoming_channel != CHANNEL or payload["chatter_user_login"] == NICK:
+                if incoming_channel != self.channel or payload["chatter_user_login"] == NICK:
                     continue
-                if payload["room_id"]:
+                try:
+                    if await self.channel_control(payload):
+                        continue
+                except (httpx.HTTPError, OSError, sqlite3.Error, PermissionError) as exc:
+                    LOG.warning("Channel control failed (%s)", type(exc).__name__)
+                    continue
+                if payload["room_id"] and payload["room_id"] != self.room_id:
                     self.room_id = payload["room_id"]
+                    self.stream_cache = ("", 0.0)
                 if self.bridge.access.powered_off():
                     if payload["message"]["text"].strip().casefold() == "!rr rise":
                         await self.bridge.on_chat(payload)
                     continue
                 stream=await self.stream_id()
                 payload["_stream_id"]=stream
+                payload["_broadcaster_id"]=self.room_id
                 if self._disconnect_at:
                     self.bridge.transcript.mark_gap(stream,self._disconnect_at,datetime.now(timezone.utc),"IRC disconnected; messages unavailable")
                     self._disconnect_at=None

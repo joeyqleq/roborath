@@ -215,18 +215,20 @@ class TranscriptStore:
             self._refresh_sessions({row[0] for row in rows})
         return len(rows)
 
-    def delete_user(self, twitch_user_id: str) -> set[str]:
+    def delete_user(self, twitch_user_id: str, *, stream_id: str | None = None) -> set[str]:
         """Erase one user's messages and dependent summaries, without opting out.
 
         Returns affected stream IDs so the caller can redact any derived answer
         rows in its own tables. Use this for Twitch moderation deletion.
         """
         user = str(twitch_user_id)
+        selector = "twitch_user_id=?" if stream_id is None else "twitch_user_id=? AND stream_id=?"
+        params = (user,) if stream_id is None else (user, str(stream_id))
         streams = {row[0] for row in self.db.execute(
-            "SELECT DISTINCT stream_id FROM transcript_messages WHERE twitch_user_id=?", (user,))}
+            "SELECT DISTINCT stream_id FROM transcript_messages WHERE " + selector, params)}
         with self.db:
-            self.db.execute("DELETE FROM transcript_fts WHERE twitch_user_id=?", (user,))
-            self.db.execute("DELETE FROM transcript_messages WHERE twitch_user_id=?", (user,))
+            self.db.execute("DELETE FROM transcript_fts WHERE " + selector, params)
+            self.db.execute("DELETE FROM transcript_messages WHERE " + selector, params)
             for stream in streams:
                 self.db.execute("DELETE FROM transcript_summaries WHERE stream_id=?", (stream,))
             invalidate_archives(self.db, streams)
