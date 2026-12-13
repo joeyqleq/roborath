@@ -14,6 +14,7 @@ from trends import is_trends_question,parse_request,lookup_trends
 from theme import StreamTheme
 from dj_profiles import RATH
 from track_id import AudioUnavailable, TRACK_REQUEST
+from artist import ARTIST, ArtistLookup
 from humor import curated_joke
 from access_control import TestAccess,parse_admin,requested_capability,AdminIntent
 from formatting import messages
@@ -104,6 +105,7 @@ class Bridge:
     def __init__(self):
         self.db = init_db()
         self.http = httpx.AsyncClient(timeout=20)
+        self.artists = ArtistLookup(self.http)
         self.session_id = None
         self.stream_cache = ("", 0.0)
         self.prune_after = time.monotonic()+86400
@@ -783,11 +785,19 @@ class Bridge:
             and bool(raw.strip()) and not raw.lstrip().startswith("!")
         )
         greeting = bool(re.fullmatch(r"(?:hey|hi|yo|hello)\s+@?robo(?:rath)?[!,.?]*", raw.strip(), re.I))
+        if native_followup and re.fullmatch(r"track\s*id[?.!]*", raw.strip(), re.I):
+            return
         if native_followup or greeting:
             followup = re.sub(r"^@roborath(?=$|[\s,:])[\s,:]*", "", raw.strip(), flags=re.I).strip()
             if not followup:
                 return
-            raw = "!rr ask " + followup
+            pick = self.artists.selection(
+                (self.channel_name(), event["_stream_id"], speaker), followup,
+                event.get("reply_parent_message_body", ""),
+            ) if native_followup else None
+            if native_followup and not pick and re.fullmatch(r"(?:pick\s+|option\s+)?[1-4]", followup, re.I) and "which artist?" in event.get("reply_parent_message_body", "").casefold():
+                return
+            raw = "!rr artist " + followup.split()[-1] if pick else "!rr ask " + followup
             event = {**event, "message": {**event["message"], "text": raw}}
         if not self.access.can_receive(speaker,raw,strict=strict):
             return
@@ -817,7 +827,7 @@ class Bridge:
             finally:
                 self._native_followups.discard(mid)
                 row=self.db.execute('SELECT command,status FROM chat_events WHERE message_id=?',(mid,)).fetchone()
-                if reserved and (not row or row[0] not in ('chat','search','fact','research') or row[1]!='answered'):
+                if reserved and (not row or row[0] not in ('chat','search','fact','research','artist') or row[1]!='answered'):
                     self.access.invokes.refund(mid)
 
     async def _on_chat_serialized(self, event):
@@ -840,6 +850,33 @@ class Bridge:
             LOG.warning("chat log write failed %s",type(err).__name__)
         now=time.monotonic()
         cmd=raw.strip()
+        artist_request = ARTIST.fullmatch(cmd)
+        if artist_request:
+            scope = (self.channel_name(), stream, user)
+            name = artist_request[1] or ""
+            selection = self.artists.selection(scope, cmd)
+            if not selection and now - last_user_call.get(user, -1e6) < USER_WAIT:
+                return
+            last_user_call[user] = now
+            outcome = ("clarification" if not name or (name.isdigit() and not selection) else "artist")
+            try:
+                async with gate:
+                    if selection:
+                        reply = await self.artists.summary(selection)
+                        self.artists.pending.pop(scope, None)
+                    elif name.isdigit():
+                        reply = "That choice expired. Ask again with !rr artist followed by the name."
+                    else:
+                        reply = await self.artists.search(name, scope)
+                        if reply.startswith("Which artist?") or reply.startswith("I couldn’t"):
+                            outcome = "clarification"
+                    await self.twitch_reply(reply, mid)
+            except (httpx.HTTPError, ValueError, TypeError, KeyError):
+                outcome = "clarification"
+                await self.twitch_reply("Artist catalog lookup is temporarily unavailable.", mid)
+            with self.db:
+                self.db.execute("UPDATE chat_events SET command=?,status='answered' WHERE message_id=?", (outcome, mid))
+            return
         help_text=help_response(cmd,specialist_enabled=bool(MM_TOKEN and MM_CHANNEL and os.getenv("ROBORATH_FACT_RELAY_ENABLED","false").lower()=="true"))
         if help_text is not None:
             last_user_call[user]=now

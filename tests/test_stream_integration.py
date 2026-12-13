@@ -296,6 +296,26 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("@joeyleq", self.frames[-1])
         self.assertNotRegex(self.frames[-1], r"Arbab|Master|Bayjan")
 
+    async def test_artist_prompt_and_numbered_reply_are_one_chat_message_each(self):
+        from artist import Artist
+        from unittest.mock import AsyncMock
+        self.bot.artists.candidates = AsyncMock(return_value=[
+            Artist("MusicBrainz", "a", "Phoenix", "French band", 1),
+            Artist("MusicBrainz", "b", "Phoenix", "Romanian band", 1),
+        ])
+        self.bot.artists.summary = AsyncMock(return_value="Phoenix | 25 release groups")
+        await self.bot.on_chat(self.event("artist-query", "!rr artist Phoenix", OWNER))
+        self.assertEqual(len(self.frames), 1)
+        self.assertIn("Romanian band", self.frames[0])
+        self.adapter.last_send = -1e6
+        event = self.event("artist-choice", "2", OWNER)
+        event.update(reply_parent_message_id="artist-clarification", reply_parent_user_id="1591621882",
+                     reply_parent_message_body=self.frames[0].split(" :", 1)[1].strip())
+        await self.bot.on_chat(event)
+        self.assertEqual(len(self.frames), 2)
+        self.assertIn("25 release groups", self.frames[-1])
+        self.assertEqual(self.bot.artists.summary.call_args.args[0].id, "b")
+
     async def test_track_id_viewer_does_not_spend_chat_invokes(self):
         import time
         from unittest.mock import AsyncMock
@@ -303,7 +323,7 @@ class StreamIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.bot.live_stream = {"id": "stream-one"}
         self.bot.live_verified_until = time.monotonic() + 60
         self.bot.track_id = AsyncMock(return_value="Artist / Track | 2026 | Label")
-        await self.bot.on_chat(self.event("track1", "track ID", VIEWER))
+        await self.bot.on_chat(self.event("track1", "!rr trackid", VIEWER))
         self.assertIn("Artist / Track", self.frames[-1])
         self.assertEqual(self.bot.db.execute("SELECT count(*) FROM rr_invoke_usage WHERE message_id='track1'").fetchone()[0], 0)
 

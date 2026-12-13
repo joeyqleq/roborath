@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 
 TRACK_REQUEST = re.compile(
-    r"(?:!rr\s+(?:ask\s+)?|(?:hey\s+)?roborath[,!: ]+)?"
+    r"!rr\s+(?:ask\s+)?"
     r"(track\s*id|(?:what(?:'s| is) (?:this|the) (?:song|track)|what is the name of this song))"
     r"[?.!]*", re.I,
 )

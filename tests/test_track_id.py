@@ -47,9 +47,12 @@ class TrackIDTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("No clean match", format_match(None))
 
     def test_exact_track_commands_and_music_profiles(self):
-        for request in ("track ID", "!rr trackid", "RoboRath, what is this song?"):
+        for request in ("!rr track ID", "!rr trackid", "!rr what is this song?"):
             self.assertIsNotNone(TRACK_REQUEST.fullmatch(request))
         self.assertIsNone(TRACK_REQUEST.fullmatch("my track ID is"))
+        self.assertIsNone(TRACK_REQUEST.fullmatch("track ID"))
+        self.assertIsNone(TRACK_REQUEST.fullmatch("trackid"))
+        self.assertIsNone(TRACK_REQUEST.fullmatch("RoboRath, what is this song?"))
         self.assertEqual(automatic_profile("dj", "home", {"title": "Drum & Bass"}), "rollers")
         self.assertEqual(automatic_profile("dj", "home", {"title": "Techno"}), "afterhours")
         self.assertEqual(automatic_profile("home", "home", {"title": "Techno"}), "rath")

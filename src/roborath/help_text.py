@@ -29,6 +29,8 @@ TOPICS = {
     "leaderboard": "!rr who here has spoken the most? ranks by words. !rr leaderboard by messages or !rr leaderboard by characters selects other rankings. Up to four chatters; current stream, retained received chat. RoboRath is excluded.",
     "memory": "RoboRath keeps received public chat for up to 30 days. Ask for your own counts with !rr how many words have I said? Only Joeyleq can ask !rr what did alice say three hours ago? Gaps and deletions affect coverage.",
     "news": "!rr latest Israel news retrieves dated publisher summaries with a source. !rr latest world news also works. Coverage may be incomplete; no matching recent report means unavailable, not no event. RSS summaries are publisher reports, not independent proof.",
+    "artist": "Use !rr artist joeyq or !rr artist Roni Size. If names collide, reply with the option number or type !rr artist 1. Counts are labeled by catalog.",
+    "trackid": "Use !rr trackid or !rr track id in any live Twitch room. Viewers get 2 requests per rolling 24h. Joeyleq has no daily cap.",
     "theme": "Owner: !rr theme status shows the temporary topic theme; !rr theme off stops it. The current Hegseth theme lasts three verified streams, including the activation stream. Comments are capped and respect mute/global-off.",
     "trends": 'Trends: !rr has my username been searched for in Israel in the last 60 days? Or !rr was Martin Crank searched for in Finland in the last 30 days? Uses relative Trends interest, not people or exact search counts.',
 }
