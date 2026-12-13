@@ -1175,7 +1175,9 @@ class Bridge:
                                sources="",actor_id=user,actor_login=login,actor_role=role,
                                conversation_context=self.stream_context()+parent_context+history_context(prior,limit=12)+self.shared_chat_context(stream,question,mid,user)+(self.theme.context(stream,question) if self.voice_profile() == RATH else ""),
                                max_tokens=165,voice_profile=self.voice_profile(),quality=quality,stream_id=stream,
-                               trace_id=trace_id)
+                               trace_id=trace_id,
+                               public_chat_context=self.stream_context()+(
+                                   history_context(prior,limit=4) if not self.history_access_allowed(user) else ""))
                             reply=sentence_clip(without_raw_links(response.text),budget=370)
                     await self.twitch_reply(reply,mid)
                     self.db.execute("UPDATE chat_events SET command=?,answer_text=?,status=? WHERE message_id=? AND status!='privacy_redacted'",

@@ -63,3 +63,8 @@ The RoboRath Twitch account OAuth was already verified and installed on ORA3 as 
 After installing a tested release, compare its Python source hashes to the checkout and check the service journal for the verified bot login and channel join. A successful socket write alone cannot confirm receipt by Twitch. Exercise the wire formatter with a test socket to avoid publishing synthetic replies in a live room.
 
 Archive files and model request ledgers stay on ORA3. To inspect a model failure, use the chat event's trace ID to find matching provider attempts in `/var/lib/roborath/spend.sqlite3`. The outcome and latency record whether inference completed and whether the formatter accepted the result. Keep the live database when rolling back application code so that messages captured after deployment survive.
+# Optional FreeModel route
+
+Set `FREEMODEL_ENABLED=true` and `FREEMODEL_API_KEY` in the private ORA3 service environment to try FreeModel Luna first for fast Twitch conversation. Use a FreeModel account with no prepaid plan tokens. The gateway documents that it may consume prepaid tokens after the free allowance is exhausted.
+
+The free attempt has a five-second deadline. Nebius Hermes is next when available. FreeModel quota exhaustion pauses free attempts for 15 minutes. Token usage is recorded in the existing spend ledger at zero USD. Historical summaries, sourced requests, and strong reasoning requests follow their existing routes. Disable the integration with `FREEMODEL_ENABLED=false` and restart `roborath-irc`.

@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+import httpx
 from router import Ledger,Router,authorize,classify,estimate_usd,load_env
 
 class DummyResponse:
@@ -33,6 +34,36 @@ class RouterTests(unittest.TestCase):
                   "MERGE_BASE_URL":"https://example.invalid/v1",
                   "MERGE_API_KEY":"fake-key"}
     def tearDown(self):self.temp.cleanup()
+
+    def test_free_chat_and_quota_fallback_keep_private_context_on_nebius(self):
+        requests = []
+        def handler(request):
+            import json
+            body = json.loads(request.content)
+            requests.append((request.url.host, body))
+            if request.url.host == "freemodel.in" and len(requests) == 2:
+                return httpx.Response(402, json={"error":{"code":"tokens_exhausted"}})
+            return httpx.Response(200, json={
+                "choices":[{"message":{"role":"assistant","content":"Sorted."},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":20,"completion_tokens":5}})
+        async def exercise():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                router = Router(dict(self.env,FREEMODEL_ENABLED="true",FREEMODEL_API_KEY="test",
+                                     ROBORATH_ROTATE_CHAT_MODELS="true"),self.db,client)
+                kwargs = dict(public_chat_context="recent public banter",conversation_context="private owner note")
+                first = await router.complete("test joke", **kwargs)
+                second = await router.complete("another joke", **kwargs)
+                third = await router.complete("while free quota cools down", **kwargs)
+                await router.complete("research question", tier="research", sources="evidence", **kwargs)
+                return first, second, third
+        first, second, third = asyncio.run(exercise())
+        self.assertEqual((first.provider,first.reported_usd),("FREEMODEL",0))
+        self.assertEqual(second.model,"NousResearch/Hermes-4-405B")
+        self.assertEqual(third.model,"NousResearch/Hermes-4-405B")
+        self.assertEqual([host for host,_ in requests],["freemodel.in","freemodel.in","example.invalid","example.invalid","example.invalid"])
+        self.assertIn("recent public banter",str(requests[0][1]))
+        self.assertNotIn("private owner note",str(requests[0][1]))
+        self.assertIn("private owner note",str(requests[2][1]))
 
     def test_modes_and_admin_identity(self):
         self.assertEqual(classify("who won?", "mario"),"mario")
