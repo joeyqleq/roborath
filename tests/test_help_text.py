@@ -36,6 +36,7 @@ class HelpTextTests(unittest.TestCase):
             self.assertLessEqual(len(wire.encode()),420)
             self.assertNotIn('\n',wire)
             self.assertNotIn('<question>',wire)
+            self.assertNotRegex(text, r"!(?!rr\b)[a-z]+|\?!\s|@roborath")
         for topic in TOPICS:
             self.assertEqual(requested_capability('!rr help '+topic),'help',topic)
 

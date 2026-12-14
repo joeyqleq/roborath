@@ -466,7 +466,7 @@ class Bridge:
         stream=event.get("_stream_id") or await self.stream_id()
         event["_stream_id"]=stream
         command=raw.strip().lower()
-        if command in ("!forgetme","!optout","!stop"):
+        if command in ("!rr optout","!forgetme","!optout","!stop"):
             # Erase derived replies in affected streams as well as this author's
             # source data. Otherwise another viewer's answer may retain a quote.
             affected=[r[0] for r in self.db.execute(
@@ -482,15 +482,15 @@ class Bridge:
             if self.policy:self.policy.forget(user)
             self.notifications.forget(user)
             self.access.invokes.forget(user)
-            event["_privacy_reply"]="Your saved chat and derived replies are deleted; future capture is off. Use !optin to return."
+            event["_privacy_reply"]="Your saved chat and derived replies are deleted; future capture is off. Use !rr optin to return."
             return True
-        if command=="!optin":
+        if command in ("!rr optin","!optin"):
             self.transcript.opt_in(user)
             with self.db:self.db.execute("DELETE FROM opt_outs WHERE twitch_user_id=?",(user,))
             event["_privacy_reply"]="New public chat may be captured again. Deleted history stays deleted; access grants are separate."
             return True
-        if command=="!privacy":
-            event["_privacy_reply"]="Received public chat, derived excerpts and per-user message/reply/word counts: up to 30 days. No whispers/video. !optout deletes your data; !optin resumes capture. Gaps are not recoverable."
+        if command in ("!rr privacy","!privacy"):
+            event["_privacy_reply"]="Received public chat, derived excerpts and per-user message/reply/word counts: up to 30 days. No whispers/video. !rr optout deletes your data; !rr optin resumes capture. Gaps are not recoverable."
             return True
         if self.transcript.is_opted_out(user):return False
         fresh=self.transcript.record(stream,mid,user,login,raw,
@@ -760,7 +760,7 @@ class Bridge:
                 message=('Access updated: '+target_label+'. '+effect) if changed else 'That access command was already applied.'
             except (ValueError,PermissionError,LookupError,httpx.HTTPError,TypeError) as exc:
                 LOG.warning('invoke control failed %s',type(exc).__name__)
-                message='Access unchanged. Use: give @viewer 2 invokes; allow @viewer; remove @viewer; global allow; global turn off.'
+                message='Access unchanged. Use !rr give viewer 2 invokes, !rr global allow, or !rr global turn off.'
             if not self.access.muted():
                 self._owner_admin_replies.add(mid)
                 try:await self.twitch_reply(message,mid)
@@ -774,7 +774,7 @@ class Bridge:
         if self.access.is_owner(speaker) and re.search(r'\b(?:allow|grant|revoke|give|remove|take away|disable)\b.*\b(?:invokes?|invocations?|permissions?|access|commands|abilities)\b',raw,re.I):
             if not self.access.muted():
                 mid=event['message_id'];self._owner_admin_replies.add(mid)
-                try:await self.twitch_reply('I could not parse that access change. Try: give @viewer 2 invokes; allow @alice and @bob; remove @viewer; global turn off.',mid)
+                try:await self.twitch_reply('I could not parse that access change. Try: !rr give viewer 2 invokes or !rr remove viewer.',mid)
                 finally:self._owner_admin_replies.discard(mid)
             return
         if self.access.muted():
@@ -950,9 +950,9 @@ class Bridge:
         incomplete=re.fullmatch(r"!(?:rr\s+)?(ask|search|verify|fact|check|research)\s*",cmd,re.I)
         if incomplete:
             name=incomplete[1].lower()
-            sample="!ask Tell me a political joke" if name=="ask" else (
-                "!search latest news about Mars" if name=="search" else
-                "!research history of Maoism" if name=="research" else "!fact the Earth is flat")
+            sample="!rr tell me a political joke" if name=="ask" else (
+                "!rr latest news about Mars" if name=="search" else
+                "!rr research history of Maoism" if name=="research" else "!rr verify the Earth orbits the Sun")
             await self.twitch_reply("Usage: "+sample,mid)
             self.db.execute("UPDATE chat_events SET command=?,status='usage_error' WHERE message_id=?",
                             (name,mid))
@@ -1207,7 +1207,7 @@ class Bridge:
         if not (MM_TOKEN and MM_CHANNEL and
                 os.getenv("ROBORATH_FACT_RELAY_ENABLED", "false").lower()=="true"):
             last_user_call[user]=now
-            await self.twitch_reply("fact/research is unavailable at the moment. Try !ask followed by your question.",mid)
+            await self.twitch_reply("fact/research is unavailable at the moment. Try !rr followed by your question.",mid)
             return
         capability,question=parsed
         # Explicit fail-closed until immutable Twitch owner/streamer IDs resolve.
