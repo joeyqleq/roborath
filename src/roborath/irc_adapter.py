@@ -680,7 +680,12 @@ class IRCAdapter:
                     category="rate_or_content" if any(
                         word in line.lower() for word in ("too quickly","not sent","blocked","rate limit")
                     ) else "general"
-                    LOG.warning("Twitch IRC NOTICE received category=%s",category)
+                    tags = parse_tags(line[1:].split(" ", 1)[0]) if line.startswith("@") else {}
+                    notice_id = tags.get("msg-id", "")
+                    room = line.split(" NOTICE #", 1)[1].split(" ", 1)[0]
+                    LOG.warning("Twitch IRC NOTICE received category=%s channel=%s code=%s",
+                                category, room if re.fullmatch(r"[a-z0-9_]{1,25}", room) else "unknown",
+                                notice_id if re.fullmatch(r"[a-z0-9_]{1,64}", notice_id) else "unknown")
                 if "Login authentication failed" in line:
                                 raise PermissionError("Twitch rejected IRC login")
                 if "You are permanently banned" in line:
