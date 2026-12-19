@@ -160,6 +160,29 @@ class ArtistLookup:
                 parts.append("Audiomack " + ", ".join(stats) + " " + url)
         return " | ".join(parts)
 
+    async def marcus_stats(self):
+        apple, deezer = await asyncio.gather(
+            self.get("https://itunes.apple.com/lookup", id="162842519", entity="album", limit=25),
+            self.get("https://api.deezer.com/artist/417295"),
+            return_exceptions=True,
+        )
+        facts = []
+        if isinstance(deezer, dict) and key(deezer.get("name", "")) == "marcusintalex":
+            for metric, label in (("nb_fan", "fans"), ("nb_album", "albums")):
+                count = deezer.get(metric)
+                if type(count) is int and count >= 0:
+                    facts.append(f"{count:,} Deezer {label}")
+        if isinstance(apple, dict):
+            count = sum(row.get("wrapperType") == "collection" and str(row.get("artistId")) == "162842519"
+                        for row in apple.get("results", []) if isinstance(row, dict))
+            if count:
+                facts.append(f"{count} Apple US catalog releases" + (" (sample capped)" if count >= 24 else ""))
+        if not facts:
+            raise ValueError("Marcus Intalex catalog unavailable")
+        return ("Marcus Intalex (drum & bass) | " + ", ".join(facts) +
+                " | Public play count unavailable | https://www.deezer.com/artist/417295"
+                " https://music.apple.com/artist/162842519")
+
     async def summary(self, artist):
         base = f"{artist.name} ({artist.detail}, {artist.provider})"
         metrics = []
@@ -205,6 +228,8 @@ class ArtistLookup:
         self.pending.pop(scope, None)
         if key(name) == "joeyq":
             return await self.joeyq_stats()
+        if key(name) == "marcusintalex":
+            return await self.marcus_stats()
         candidates = await self.candidates(name)
         if not candidates:
             return "I couldn’t verify that artist in the public catalogs. Try another spelling or give me a release title."

@@ -21,6 +21,7 @@ Chat stats cover messages RoboRath received. Character counts exclude spaces and
 | Type this | What it does |
 |---|---|
 | `!rr trackid` or `!rr track id` | Identifies a track from the current live stream. Viewers get two attempts per rolling 24 hours, separate from chat invokes. Joeyleq has no per-user cap. |
+| `!rr ta-35` | Shows the delayed TA-35 index quote and timestamp. |
 | `!rr artist Roni Size` | Looks up an artist and available catalog stats. If you get a shortlist, use `!rr artist 1` to choose the first result. |
 | `!rr mario scores` | Shows confirmed wins for this session. Use `!rr mario leaderboard` for all-time wins. |
 | `!rr win joey` | Reports a first-place finish during Mario mode. Two matching votes confirm it. |
@@ -54,3 +55,5 @@ Only Joeyleq can use these. Use the person’s Twitch username, with no tag requ
 | `!rr profile status` | Shows the voice for this channel. Switch with `!rr profile rollers` (D&B), `!rr profile afterhours` (techno/house), `!rr profile rath`, `!rr profile neutral`, or `!rr profile auto`. |
 
 The normal viewer allowance is five invokes per stream when public access is enabled and no override applies. Extra invokes reset with the stream. Explicit access blocks, cooldowns, and provider limits can still apply.
+
+Use `!rr profile alexis`, `!rr profile rusty`, or `!rr profile steve` for the additional voices. The [owner dashboard](dashboard.md) can save a custom voice and select it for the active channel.

@@ -1,0 +1,21 @@
+[Unit]
+Description=RoboRath local operator dashboard
+After=roborath-irc.service
+
+[Service]
+Type=simple
+User=roborath
+Group=roborath
+WorkingDirectory=/opt/roborath
+EnvironmentFile=/etc/roborath-dashboard.env
+ExecStart=/opt/roborath/.venv/bin/python /opt/roborath/src/roborath/dashboard.py
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/roborath
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

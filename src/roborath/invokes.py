@@ -193,6 +193,16 @@ class InvokeStore:
             self.db.rollback()
             raise
 
+    def reopen(self, actor_id, message_id):
+        """Reopen the gate from the dashboard without granting extra invokes."""
+        if not self.owner_id or str(actor_id) != self.owner_id:
+            raise PermissionError("only verified owner can manage invoke access")
+        with self.db:
+            self.db.execute("UPDATE rr_invoke_global SET enabled=1,updated_by=? WHERE singleton=1", (str(actor_id),))
+            self.db.execute("""INSERT INTO rr_invoke_audit
+                (message_id,actor_id,action,targets,amount,stream_id) VALUES(?,?,?,'',NULL,'')""",
+                (message_id, str(actor_id), "reopen"))
+
     def default_limit(self):
         return 5 if os.getenv("ROBORATH_DEFAULT_VIEWER_INVOKES") == "5" else 0
 

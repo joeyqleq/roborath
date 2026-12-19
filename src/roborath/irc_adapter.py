@@ -24,6 +24,7 @@ from websockets.asyncio.client import connect
 from bridge import Bridge, clean_request, DB_PATH
 from archive_pipeline import ArchivePipeline
 from dj_profiles import RATH, PROFILES, automatic_profile, profile_name
+from operator_settings import ensure_profiles, profiles
 from track_id import TrackID
 from crowd import Crowd
 from access_control import requested_capability
@@ -154,6 +155,7 @@ class IRCAdapter:
             self.profile_overrides[login] = profile
             if active:
                 self.channel, self.room_id = login, broadcaster_id
+        ensure_profiles(self.bridge.db)
         self.bridge.db.commit()
         self.track_id = TrackID(self.bridge.db, owner_id=self.bridge.access.owner_id)
         self.crowd = Crowd()
@@ -237,7 +239,9 @@ class IRCAdapter:
                 self.bridge.redact_stream_replies(streams)
 
     def voice_profile(self):
-        override = self.profile_overrides.get(self.channel, "auto")
+        row = self.bridge.db.execute("SELECT profile FROM rr_channel_settings WHERE channel=?",
+                                     (self.channel,)).fetchone()
+        override = row[0] if row else self.profile_overrides.get(self.channel, "auto")
         return (automatic_profile(self.channel, self.home_channel, self.stream_metadata)
                 if override == "auto" else override)
 
@@ -268,7 +272,7 @@ class IRCAdapter:
             name = profile_name(target)
             if name == "status":
                 await confirm(f"{self.channel} | profile {self.voice_profile()}.")
-            elif name in PROFILES or name in (RATH, "auto"):
+            elif name in PROFILES or name in profiles(self.bridge.db) or name in (RATH, "auto"):
                 self.profile_overrides[self.channel] = name
                 with self.bridge.db:
                     self.bridge.db.execute("""INSERT INTO rr_channel_settings(channel,broadcaster_id,profile)

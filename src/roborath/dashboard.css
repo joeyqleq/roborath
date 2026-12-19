@@ -1,0 +1,47 @@
+/* Hallmark · shape: app screen · theme: original arcade console · signature: channel stage · v2.0.0 */
+/* Session counters and the active room share one stage. Operational controls sit directly below. */
+:root {
+  --bg: #13182b; --surface: #202943; --stage: #233e68; --ink: #fff3da;
+  --muted: #bfcae1; --accent: #ffd65a; --line: #60749d; --shadow: #090d19;
+  --font: system-ui, sans-serif; --game: ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+body { margin: 0; color: var(--ink); background: var(--bg); font: 1rem/1.5 var(--font); }
+a { color: inherit; text-underline-offset: .25em; }
+header, main { max-width: 76rem; padding: 1.25rem clamp(1rem, 4vw, 3rem); margin: auto; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+header > a { font: 700 1.4rem var(--game); text-decoration: none; }
+header span { color: var(--muted); font: .9rem var(--font); }
+nav { display: flex; flex-wrap: wrap; gap: 1rem; }
+.stage { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 1rem; align-items: start; background: var(--stage); }
+section { border: 2px solid var(--line); background: var(--surface); color: var(--ink); padding: 1.15rem; box-shadow: .28rem .28rem var(--shadow); }
+h1, h2, p { margin-block: 0 .7rem; }
+h1, h2 { text-wrap: balance; font-family: var(--game); overflow-wrap: break-word; min-width: 0; }
+h1 { font-size: 2.35rem; line-height: 1.1; }
+h2 { font-size: 1.2rem; }
+p, dt { color: var(--muted); }
+.mark { color: var(--accent); text-align: center; font: 700 1.4rem/.8 var(--game); padding: .8rem; border: 2px solid var(--line); }
+dl { grid-column: 1/-1; margin: 0; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .6rem; }
+dl > div { border-top: 2px solid var(--line); padding-top: .6rem; }
+dd { margin: .15rem 0 0; color: var(--accent); font: 700 1.6rem var(--game); }
+.grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 1rem; margin-top: 1.2rem; }
+form { display: flex; gap: .5rem; flex-wrap: wrap; margin: 0 0 .75rem; }
+label { flex-basis: 100%; }
+button, select, input, textarea { min-height: 2.75rem; max-width: 100%; padding: .45rem .7rem; color: var(--ink); background: var(--bg); border: 2px solid var(--line); font: inherit; }
+button { cursor: pointer; }
+button:hover, select:hover { border-color: var(--accent); }
+button:active { transform: translateY(1px); }
+.primary { background: var(--accent); color: var(--shadow); border-color: var(--accent); font-weight: 700; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+ul { margin: 0; padding: 0; list-style: none; }
+li { padding: .65rem 0; border-bottom: 1px solid var(--line); }
+li strong { float: right; }
+li form { margin: .35rem 0 0; }
+@media (max-width: 58rem) { .grid { grid-template-columns: minmax(0,1fr); } }
+details { margin-top: .8rem; }
+summary { cursor: pointer; color: var(--accent); }
+details form { margin-top: .65rem; }
+textarea { width: 100%; min-height: 5rem; }
+
+button:disabled { opacity: .55; cursor: not-allowed; }

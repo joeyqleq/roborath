@@ -15,6 +15,8 @@ from theme import StreamTheme
 from dj_profiles import RATH
 from track_id import AudioUnavailable, TRACK_REQUEST
 from artist import ARTIST, ArtistLookup
+from operator_settings import ensure_profiles, feature_enabled, profiles
+from market import MarketContext, SOURCE as MARKET_SOURCE, market_question, regional_question
 from humor import curated_joke
 from access_control import TestAccess,parse_admin,requested_capability,AdminIntent
 from formatting import messages
@@ -104,8 +106,11 @@ def exact_answer(question):
 class Bridge:
     def __init__(self):
         self.db = init_db()
+        ensure_profiles(self.db)
+        self.db.commit()
         self.http = httpx.AsyncClient(timeout=20)
         self.artists = ArtistLookup(self.http)
+        self.market = MarketContext(self.http)
         self.session_id = None
         self.stream_cache = ("", 0.0)
         self.prune_after = time.monotonic()+86400
@@ -659,6 +664,8 @@ class Bridge:
                     self._privacy_replies.pop(mid, None)
             return
         if self.track_id and TRACK_REQUEST.fullmatch(raw.strip()):
+            if not feature_enabled(self.db, "trackid"):
+                return
             if self.access.powered_off() or self.access.muted() or self.transcript.is_opted_out(speaker):
                 return
             strict = os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE", "false").lower() == "true"
@@ -861,7 +868,10 @@ class Bridge:
             outcome = ("clarification" if not name or (name.isdigit() and not selection) else "artist")
             try:
                 async with gate:
-                    if selection:
+                    if not feature_enabled(self.db, "artist"):
+                        reply = "Artist lookup is disabled."
+                        outcome = "clarification"
+                    elif selection:
                         reply = await self.artists.summary(selection)
                         self.artists.pending.pop(scope, None)
                     elif name.isdigit():
@@ -870,7 +880,7 @@ class Bridge:
                         reply = await self.artists.search(name, scope)
                         if reply.startswith("Which artist?") or reply.startswith("I couldn’t"):
                             outcome = "clarification"
-                    await self.twitch_reply(reply, mid)
+                    await self.twitch_reply(await shorten_sources(reply, self.http, limit=2), mid)
             except (httpx.HTTPError, ValueError, TypeError, KeyError):
                 outcome = "clarification"
                 await self.twitch_reply("Artist catalog lookup is temporarily unavailable.", mid)
@@ -1117,6 +1127,10 @@ class Bridge:
                           and not needs_lookup(question)
                           and (joke := curated_joke(question, mid)) is not None):
                         reply=joke
+                    elif web_enabled and market_question(question):
+                        quote = await self.market.quote() if feature_enabled(self.db, "market") else ""
+                        reply = (quote + ". Market moves alone can’t forecast war. " +
+                                 await shorten_sources(MARKET_SOURCE, self.http, limit=1)) if quote else "TA-35 delayed quote unavailable."
                     elif web_enabled and is_news_query(resolved_query or question):
                         archive_request=bool(re.search(
                             r"\b(?:at stream start|earlier headlines?|headlines? (?:you|did you) (?:read|save|fetch)|what did you find at the start|from (?:the )?news archive)\b",
@@ -1175,10 +1189,17 @@ class Bridge:
                                sources="",actor_id=user,actor_login=login,actor_role=role,
                                conversation_context=self.stream_context()+parent_context+history_context(prior,limit=12)+self.shared_chat_context(stream,question,mid,user)+(self.theme.context(stream,question) if self.voice_profile() == RATH else ""),
                                max_tokens=165,voice_profile=self.voice_profile(),quality=quality,stream_id=stream,
+                               custom_style=profiles(self.db).get(self.voice_profile(), ""),
                                trace_id=trace_id,
                                public_chat_context=self.stream_context()+(
                                    history_context(prior,limit=4) if not self.history_access_allowed(user) else ""))
                             reply=sentence_clip(without_raw_links(response.text),budget=370)
+                    if (web_enabled and self.voice_profile() == RATH and regional_question(resolved_query or question)
+                            and not market_question(question)):
+                        quote = await self.market.quote() if feature_enabled(self.db, "market") else ""
+                        if quote:
+                            note = f" | {quote}. Market moves alone can’t forecast war."
+                            reply = sentence_clip(reply, 370 - len(note.encode())) + note
                     await self.twitch_reply(reply,mid)
                     self.db.execute("UPDATE chat_events SET command=?,answer_text=?,status=? WHERE message_id=? AND status!='privacy_redacted'",
                                     ('clarification' if reply.startswith('Which Twitch username should I count?') else "search" if search_match else "chat",reply,"answered",mid))
