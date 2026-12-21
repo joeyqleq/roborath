@@ -125,7 +125,7 @@ async def interjection(bridge, scope, profile, planned, stream):
         prompt + " Use at most 180 characters, no links, no quotations or claims about who said what.",
         origin=scope.split(":",1)[0], voice_profile=profile, proactive=True,
         max_tokens=115, conversation_context=context, public_chat_context=context, stream_id=stream,
-    ),timeout=22)
+    ),timeout=42)
     answer = public_answer(result.text)
     if not answer or re.search(r"https?://|@\w",answer):
         return ""
@@ -182,7 +182,7 @@ def plan_twitch(adapter, payload, stream):
             return False
         current = room_settings(b.db,scope,adapter.voice_profile())
         return (current == settings and twitch_eligible(adapter,scope,stream,user)
-                and time.time()-now < 32 and not adapter.pending_join
+                and time.time()-now < 55 and not adapter.pending_join
                 and b.db.execute("SELECT 1 FROM transcript_messages WHERE message_id=? AND deleted_utc IS NULL",
                                  (payload["message_id"],)).fetchone()
                 and b.db.execute("SELECT COUNT(*) FROM transcript_messages WHERE stream_id=? AND created_utc>? AND twitch_user_id!='1591621882'",
@@ -344,7 +344,7 @@ class Conversation:
                     answer = await interjection(self.b,scope,profile,planned,session_key)
                 if not answer or not current():
                     return
-                if not direct_request and (not feature_enabled(db,"interjections") or time.time()-now>32):
+                if not direct_request and (not feature_enabled(db,"interjections") or time.time()-now>55):
                     return
                 if adult and (get(db,"discord_restricted")!="1" or not privacy(db,scope,actor,"adult")):
                     return

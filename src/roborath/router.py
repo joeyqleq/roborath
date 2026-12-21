@@ -388,7 +388,7 @@ class Router:
             system=instruction if free else instruction+profile_context
             # Luce's reasoning tokens share the completion budget. The chat
             # transport still enforces Twitch's normal message length.
-            output_budget = 640 if provider == "LUCE" else max_tokens
+            output_budget = max(400, min(640, max_tokens + 280)) if provider == "LUCE" else max_tokens
             estimated=0.0 if free else estimate_usd(provider,model,len((prompt+sources+system+context).encode('utf-8')),output_budget)
             if not self.ledger.reserve(request_id,provider,estimated,stream_id,trace_id):
                 continue
@@ -408,7 +408,7 @@ class Router:
                       "max_tokens":output_budget,"stream":False}
                 request=self.http.post(base+"/chat/completions",
                   headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"},
-                  json=body,timeout=5 if free else 28)
+                  json=body,timeout=5 if free else 48 if provider=="LUCE" else 28)
                 resp=await asyncio.wait_for(request,timeout=5) if free else await request
                 resp.raise_for_status()
                 response_received=True
