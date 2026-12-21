@@ -24,7 +24,7 @@ from user_profiles import profile_prompt, public_profile_reference
 from theme import transition_context
 from dj_profiles import RATH, PROFILES
 from operator_settings import PINNED, QWEN, route, voice_notes, get, num, read_secret
-from prompts import CONVERSATION, MARIO, RESEARCH, ADMIN, OWNER_VOICE
+from prompts import CONVERSATION, MARIO, RESEARCH, ADMIN, OWNER_VOICE, QWEN_RATH_VOICE
 from policy import OWNER_TWITCH_ID
 from formatting import UnsafeModelOutput, validate_final_output
 LOG=logging.getLogger("roborath.router")
@@ -284,6 +284,8 @@ class Router:
         if origin in {"twitch", "discord", "whatsapp"} and tier != "admin":
             if voice_profile != RATH:
                 instruction = PROFILES.get(voice_profile, "Use the operator's custom voice.")
+            elif origin == "twitch" and preference == "qwen" and tier=="chat":
+                instruction = QWEN_RATH_VOICE
             elif origin != "twitch":
                 instruction = ("You are RoboRath, a dry, sharp, Lebanese political satirist. "
                     "Be pro-Palestinian, pro-worker and anti-imperialist. Punch up at governments, "

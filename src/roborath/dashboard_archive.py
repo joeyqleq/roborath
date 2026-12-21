@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from html import escape
 import re
+import json
 
 from text_metrics import content_counts
 
@@ -84,6 +85,20 @@ def render_archive(db, csrf, data):
     else:
         parts.append('<p>No recorded connection gaps. Unobserved periods may still exist.</p>')
 
+    archive = db.execute("SELECT status,digest_json,error_kind FROM transcript_archive_runs WHERE stream_id=?", (stream,)).fetchone()
+    if archive:
+        status, raw_digest, error = archive
+        parts.append(f'<h3>Local stream digest</h3><p>{esc(status.title())}{" · " + esc(error) if error else ""}</p>')
+        if status == "complete" and raw_digest:
+            try:
+                digest = json.loads(raw_digest)
+                if digest.get("summary"):
+                    parts.append("<p>" + esc(digest["summary"]) + "</p>")
+                parts.append("<p>Generated from captured discussion. Statements reflect chat opinions and require independent verification.</p>")
+            except (ValueError, TypeError):
+                parts.append("<p>Digest unavailable.</p>")
+        elif status == "exported":
+            parts.append("<p>Transcript file saved. Local model digest awaits completion.</p>")
     base = """stream_id=? AND created_utc>=? AND deleted_utc IS NULL
         AND twitch_user_id NOT IN (SELECT twitch_user_id FROM transcript_optouts)"""
     args = (stream, cutoff)
