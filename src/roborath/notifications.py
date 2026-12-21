@@ -4,6 +4,7 @@ No shell/tool execution is possible from a rule. Callers must apply mute, owner-
 QA, offline, and permission checks immediately before posting any returned message.
 """
 from __future__ import annotations
+from operator_settings import num
 import re
 import json
 import sqlite3
@@ -123,6 +124,9 @@ class Notifications:
            used_promotions TEXT NOT NULL DEFAULT ''
         )""")
         promo_cols = {r[1] for r in self.db.execute("PRAGMA table_info(rr_stream_promotions)")}
+        if "last_minute" not in promo_cols:
+            self.db.execute("ALTER TABLE rr_stream_promotions ADD COLUMN last_minute INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("UPDATE rr_stream_promotions SET last_minute=20*last_tick")
         if "used_promotions" not in promo_cols:
             self.db.execute("ALTER TABLE rr_stream_promotions ADD COLUMN used_promotions TEXT NOT NULL DEFAULT ''")
         self.db.execute("CREATE TABLE IF NOT EXISTS rr_rule_delivery(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_utc TEXT)")
@@ -313,24 +317,28 @@ class Notifications:
             raise ValueError("verified live stream ID required")
         started = started_utc or utc_now()
         with self.db:
-            self.db.execute("INSERT INTO rr_stream_promotions(stream_id,started_utc,last_tick,ended_utc) VALUES(?,?,0,NULL) ON CONFLICT(stream_id) DO UPDATE SET started_utc=excluded.started_utc,ended_utc=NULL WHERE rr_stream_promotions.ended_utc IS NOT NULL", (str(stream_id), _iso(started)))
+            self.db.execute("INSERT INTO rr_stream_promotions(stream_id,started_utc,last_tick,ended_utc) VALUES(?,?,0,NULL) ON CONFLICT(stream_id) DO UPDATE SET started_utc=excluded.started_utc,ended_utc=NULL,last_tick=0,last_minute=0 WHERE rr_stream_promotions.ended_utc IS NOT NULL", (str(stream_id), _iso(started)))
 
     def end_stream(self, stream_id, now=None):
         with self.db:
             self.db.execute("UPDATE rr_stream_promotions SET ended_utc=? WHERE stream_id=? AND ended_utc IS NULL", (_iso(now or utc_now()), str(stream_id)))
 
     def follow_tick(self, stream_id, now=None, *, live, muted=False, owner_only=False):
-        """Return one hand-written prompt for the latest elapsed 20m tick.
+        """Return one hand-written prompt for the latest elapsed interval.
 
         Missed ticks are skipped, never replayed in a burst after restart. A blocked
         tick is consumed too, so mute/QA/offline transitions cannot cause catch-up.
         """
         when = now or utc_now()
-        row = self.db.execute("SELECT started_utc,last_tick,ended_utc,used_promotions FROM rr_stream_promotions WHERE stream_id=?", (str(stream_id),)).fetchone()
+        row = self.db.execute("SELECT started_utc,last_tick,ended_utc,used_promotions,last_minute FROM rr_stream_promotions WHERE stream_id=?", (str(stream_id),)).fetchone()
         if not row or row[2]:
             return None
-        elapsed = int((_parse_when(_iso(when)) - _parse_when(row[0])).total_seconds() // 1200)
-        if elapsed <= row[1] or elapsed < 1:
+        minutes = num(self.db, 'promotion_interval')
+        # Store elapsed minutes in a separate column so a cadence change
+        # during a stream cannot double post or inherit the prior tick scale.
+        age = int((_parse_when(_iso(when)) - _parse_when(row[0])).total_seconds() // 60)
+        elapsed = age // minutes
+        if elapsed * minutes < row[4] + minutes or elapsed < 1:
             return None
         tick = elapsed
         used = {int(v) for v in row[3].split(",") if v}
@@ -339,7 +347,7 @@ class Notifications:
         with self.db:
             allowed = live and not muted and not owner_only
             next_used = row[3] if index is None or not allowed else ",".join((row[3].split(",") if row[3] else []) + [str(index)])
-            cur = self.db.execute("UPDATE rr_stream_promotions SET last_tick=?,used_promotions=? WHERE stream_id=? AND last_tick=? AND ended_utc IS NULL", (tick, next_used, str(stream_id), row[1]))
+            cur = self.db.execute("UPDATE rr_stream_promotions SET last_tick=?,used_promotions=?,last_minute=? WHERE stream_id=? AND last_minute=? AND ended_utc IS NULL", (tick, next_used, minutes*tick, str(stream_id), row[4]))
             if cur.rowcount != 1 or index is None or not allowed:
                 return None
         return FOLLOW_BANK[index]

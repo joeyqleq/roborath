@@ -15,8 +15,10 @@ from theme import StreamTheme
 from dj_profiles import RATH
 from track_id import AudioUnavailable, TRACK_REQUEST
 from artist import ARTIST, ArtistLookup
-from operator_settings import ensure_profiles, feature_enabled, profiles
-from market import MarketContext, SOURCE as MARKET_SOURCE, market_question, regional_question
+from operator_settings import (QWEN, changed, ensure_profiles, feature_enabled, get, num,
+                               profiles, read_secret, room_settings, route as model_route, strict_qa)
+from room_runtime import add_market, market_reply, public_answer
+from market import MarketContext, market_question
 from humor import curated_joke
 from access_control import TestAccess,parse_admin,requested_capability,AdminIntent
 from formatting import messages
@@ -126,7 +128,7 @@ class Bridge:
         self._owner_status_replies=set()
         self._theme_posts=set()
         self._crowd_posts=set()
-        self.crowd_allowed = lambda: False
+        self.crowd_allowed = lambda key: False
         self._relay_requests={}
         self.stream_context = lambda: ""
         self.voice_profile = lambda: RATH
@@ -160,10 +162,12 @@ class Bridge:
         self.access.invokes.prune()
         self.router = None
         # Routing credentials are supplied only in a protected runtime env, never from viewer input.
-        if any(os.getenv(x+"_API_KEY") and os.getenv(x+"_BASE_URL") for x in ("NVIDIA","NEBIUS","MERGE")):
+        if os.getenv("LUCE_API_KEY") or os.getenv("ROBORATH_ROUTER_LEDGER") or any(
+                os.getenv(x+"_API_KEY") and os.getenv(x+"_BASE_URL") for x in ("NVIDIA","NEBIUS","MERGE")):
             self.router = Router(dict(os.environ), Ledger(os.getenv("ROBORATH_ROUTER_LEDGER", "/var/lib/roborath/spend.sqlite3"),
                 daily_cap=float(os.getenv("ROBORATH_DAILY_MODEL_USD","1")),
                 stream_cap=float(os.getenv("ROBORATH_STREAM_MODEL_USD","0.25"))))
+            self.router.refresh(self.db)
 
 
     async def twitch_api(self, method, path, data=None):
@@ -190,7 +194,7 @@ class Bridge:
 
     async def on_stream_started(self,stream_id,started_utc=None):
         """Snapshot recent public headlines once when Twitch verifies a live stream."""
-        if not stream_id or str(stream_id).startswith('offline-'):
+        if not stream_id or str(stream_id).startswith('offline-') or not feature_enabled(self.db,'news'):
             return 0
         if self.news_archive.has_snapshot(stream_id):
             return 0
@@ -403,20 +407,21 @@ class Bridge:
         if self.access.powered_off():raise PermissionError("powered off")
         if message_id and message_id in self._owner_status_replies:return
         if message_id in self._crowd_posts:
-            if not self.crowd_allowed():
+            if not self.crowd_allowed(message_id):
                 raise PermissionError("crowd reactions inactive")
             return
         if message_id in self._theme_posts:
             sid=(self.live_stream or {}).get('id','')
-            if (self.access.muted() or not self.theme.active(sid) or
+            if (self.access.muted() or not feature_enabled(self.db,"theme") or not self.theme.active(sid) or
                 time.monotonic()>=self.live_verified_until or self.access.invokes.access('theme-public') is False):
                 raise PermissionError('theme paused or offline')
             return
         if self.access.muted():
             raise PermissionError("global mute")
-        strict=os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE","false").lower()=="true"
+        strict=strict_qa(self.db)
+        room_enabled=room_settings(self.db,"twitch:"+self.channel_name(),self.voice_profile())["enabled"]
         if not message_id:
-            if strict or not self.live_stream or time.monotonic() >= self.live_verified_until:
+            if not room_enabled or strict or not self.live_stream or time.monotonic() >= self.live_verified_until:
                 raise PermissionError("scheduled replies require verified live public mode")
             return
         if message_id in self._owner_admin_replies:
@@ -425,7 +430,7 @@ class Bridge:
             uid,raw=self._invoke_notices[message_id]
             if self.transcript.is_opted_out(uid):
                 raise PermissionError("viewer opted out")
-            if not self.access.can_receive(uid,raw,strict):raise PermissionError('access revoked')
+            if (not room_enabled and not self.access.is_owner(uid)) or not self.access.can_receive(uid,raw,strict):raise PermissionError('access revoked')
             return
         if message_id in self._privacy_replies:
             uid=self._privacy_replies[message_id][0]
@@ -443,7 +448,7 @@ class Bridge:
         # Specialist storage keeps the claim without its command prefix.
         allowed=(self.access.allowed(uid,command) if command in ('fact','research')
                  else self.access.can_receive(uid,request,strict=strict))
-        if not allowed:
+        if not allowed or (not room_enabled and not self.access.is_owner(uid)):
             raise PermissionError("permission revoked or absent")
 
     def prune(self):
@@ -478,6 +483,7 @@ class Bridge:
                 "SELECT DISTINCT stream_id FROM transcript_messages WHERE twitch_user_id=?",(user,))]
             self.transcript.opt_out(user)
             with self.db:
+                changed(self.db,"twitch:"+self.channel_name())
                 self.db.execute("INSERT OR REPLACE INTO opt_outs VALUES (?,?)",(user,datetime.now(timezone.utc).isoformat()))
                 self.db.execute("DELETE FROM chat_events WHERE twitch_user_id=?",(user,))
                 self.redact_stream_replies(affected)
@@ -518,11 +524,12 @@ class Bridge:
                     self.transcript.store_summary(stream,chunk["window_start_utc"],chunk["window_end_utc"],
                         chunk["summary"],chunk["source_message_ids"])
                 self._summary_after[stream]=time.monotonic()+1800
-            strict=os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE","false").lower()=="true"
+            strict=strict_qa(self.db)
             live=bool(self.live_stream and self.live_stream["id"]==stream and time.monotonic()<self.live_verified_until)
             notices=self.notifications.process_chat(stream,user,login,mid,raw,
-                live=live,muted=self.access.muted(),owner_only=strict)
+                live=live,muted=self.access.muted(),owner_only=strict) if feature_enabled(self.db,"notifications") else []
             for notice in notices:
+                event["_notice_sent"] = True
                 try:await self.twitch_reply(notice,"")
                 except (PermissionError,ValueError,ConnectionError):pass
         return fresh
@@ -652,7 +659,7 @@ class Bridge:
             finally:self._owner_status_replies.discard(mid);self._privacy_replies.pop(mid,None)
             return
         if self.track_id and re.fullmatch(r"!rr (?:shazam count|track stats)", command):
-            strict = os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE", "false").lower() == "true"
+            strict = strict_qa(self.db)
             if self.access.can_receive(speaker, raw, strict) and not self.transcript.is_opted_out(speaker):
                 mid = event["message_id"]
                 self._invoke_notices[mid] = (speaker, raw)
@@ -668,7 +675,7 @@ class Bridge:
                 return
             if self.access.powered_off() or self.access.muted() or self.transcript.is_opted_out(speaker):
                 return
-            strict = os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE", "false").lower() == "true"
+            strict = strict_qa(self.db)
             if not self.access.can_receive(speaker, "!rr ask track ID", strict):
                 return
             if not event.get("_observed") and not await self.observe_public(event):
@@ -711,7 +718,11 @@ class Bridge:
         if report and self.access.is_owner(speaker):
             mid=event['message_id'];stream=event.get('_stream_id') or await self.stream_id()
             if control in ('status','show status'):
-                if os.getenv("ROBORATH_ROTATE_CHAT_MODELS", "").lower() == "true":
+                if model_route(self.db,self.voice_profile())=="qwen":
+                    model = QWEN
+                elif model_route(self.db,self.voice_profile())=="hermes":
+                    model = "NousResearch/Hermes-4-405B"
+                elif os.getenv("ROBORATH_ROTATE_CHAT_MODELS", "").lower() == "true":
                     model = "Hermes / Gemini / Nemotron rotation"
                 else:
                     model = next((name for _, name, _ in self.router.candidates("chat")), "unavailable") if self.router else "unavailable"
@@ -726,7 +737,7 @@ class Bridge:
         if not event.get("_observed"):
             if not await self.observe_public(event):return
             event["_observed"]=True
-        strict=os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE","false").lower()=="true"
+        strict=strict_qa(self.db)
         if strict and (not os.getenv("ROBORATH_OWNER_TWITCH_USER_ID","").isdigit() or
                        self.access.owner_id!=os.getenv("ROBORATH_OWNER_TWITCH_USER_ID")):
             return  # fail closed if configured owner identity disappears or changes
@@ -787,11 +798,11 @@ class Bridge:
         if self.access.muted():
             return  # don't consume any AI quota or work while silent
         native_followup = (
-            bool(event.get("reply_parent_message_id"))
+            feature_enabled(self.db,"followups") and bool(event.get("reply_parent_message_id"))
             and event.get("reply_parent_user_id") == (TWITCH_BOT_ID or "1591621882")
             and bool(raw.strip()) and not raw.lstrip().startswith("!")
         )
-        greeting = bool(re.fullmatch(r"(?:hey|hi|yo|hello)\s+@?robo(?:rath)?[!,.?]*", raw.strip(), re.I))
+        greeting = feature_enabled(self.db,"greetings") and bool(re.fullmatch(r"(?:hey|hi|yo|hello)\s+@?robo(?:rath)?[!,.?]*", raw.strip(), re.I))
         if native_followup and re.fullmatch(r"track\s*id[?.!]*", raw.strip(), re.I):
             return
         if native_followup or greeting:
@@ -901,6 +912,9 @@ class Bridge:
             return
         remind_match = re.fullmatch(r"!rr\s+remind\s+(\d{1,4}[mhd])\s+(.+)",cmd,re.I)
         if remind_match:
+            if not feature_enabled(self.db,"reminders"):
+                await self.twitch_reply("Reminders are off.",mid)
+                return
             try:
                 self.notifications.add_reminder(user,stream,remind_match[1],remind_match[2])
                 reply="ok, reminder queued for "+remind_match[1]+" from now (text chat only)"
@@ -918,6 +932,8 @@ class Bridge:
             except ValueError as err:reply=str(err)
             last_user_call[user]=now
             await self.twitch_reply(reply,mid)
+            return
+        if cmd.lower().startswith(("?! ","!rr win ","!rr mario")) and not feature_enabled(self.db,"games"):
             return
         if cmd.lower().startswith("?! "):
             outcome=self.mario.vote(stream,user,cmd[3:])
@@ -948,13 +964,14 @@ class Bridge:
             return
         # Operator controls are ALWAYS processed above this viewer throttle.
         is_operator=user==os.getenv("ROBORATH_OWNER_TWITCH_USER_ID") or user==os.getenv("ROBORATH_STREAMER_TWITCH_USER_ID")
-        if not is_operator and now-last_user_call.get(user,-1e9)<USER_WAIT:
+        user_wait=num(self.db,"user_wait",USER_WAIT) if USER_WAIT else 0
+        if not is_operator and now-last_user_call.get(user,-1e9)<user_wait:
             self.db.execute("UPDATE chat_events SET status='rate_limited' WHERE message_id=?",(mid,))
             self.db.commit()
             if (cmd.lower().startswith(("!ask ","!search ","!fact ","!research ")) and
                     now-last_cooldown_notice.get(user,-1e9)>25):
                 last_cooldown_notice[user]=now
-                remaining=max(1,int(USER_WAIT-(now-last_user_call[user])+0.99))
+                remaining=max(1,int(user_wait-(now-last_user_call[user])+0.99))
                 await self.twitch_reply(f"cooldown: try again in {remaining}s",mid)
             return
         incomplete=re.fullmatch(r"!(?:rr\s+)?(ask|search|verify|fact|check|research)\s*",cmd,re.I)
@@ -989,12 +1006,18 @@ class Bridge:
             else:route=await choose_route(auto_question,self.http)
             LOG.info('ask pipeline=%s',route)
             if route in ('fact','research'):
-                strict=os.getenv('ROBORATH_OWNER_ONLY_TEST_MODE','false').lower()=='true'
+                strict=strict_qa(self.db)
                 if not self.access.can_receive(user,'!'+route+' '+auto_question,strict):
                     await self.twitch_reply('Your access does not include source verification. Ask Joeyleq for permission.',mid)
                     return
                 parsed=(route,auto_question)
             elif route=='search':search_match=chat_match
+        if parsed and cmd.lower().startswith("!rr ") and model_route(self.db,self.voice_profile())=="qwen":
+            # Owner specialist relay uses a separate model. Pinned chat voices
+            # stay on this route even for a verification request.
+            search_match=re.fullmatch(r"(.+)",parsed[1],re.S)
+            chat_match=None
+            parsed=None
         if parsed:
             chat_match=None
         # A verified operator can follow up without repeating !ask, but ONLY
@@ -1036,7 +1059,7 @@ class Bridge:
                                       previous_search=search_history)
                     LOG.info("chat scenario=%s command=%s",scenario.kind,
                              "search" if search_match else "chat")
-                    web_enabled=os.getenv("ROBORATH_WEB_SEARCH_ENABLED","true").lower()=="true"
+                    web_enabled=feature_enabled(self.db,"web") and os.getenv("ROBORATH_WEB_SEARCH_ENABLED","true").lower()=="true"
                     memory_query=bool(re.search(r"\b(?:chat|user|viewer|stream|transcript|conversation|log)\b.*\b(?:said|say|mentioned|discussion|ago|correct|history|before|since|start|beginning|yesterday|earlier)|\b(?:who (?:first )?mentioned|what happened before|summari[sz]e (?:the|our) (?:discussion|chat|stream)|has anyone corrected|from the beginning|since the start|a few hours ago|the whole chat|everything (?:we|i) (?:said|discussed)|what did (?:the chat|we|i|user|viewer|someone|anyone)\b.{0,60}\b(?:say|mention|ask|discuss)|what (?:was|were) discussed)\b",question,re.I))
                     speaker_lookup = re.search(r"\bwhat did (?:user )?@?([a-z0-9_]{3,25}) (?:say|mention|ask)\b",question,re.I)
                     memory_query = memory_query or bool(speaker_lookup) or bool(re.search(
@@ -1045,10 +1068,13 @@ class Bridge:
                     summary_request=bool(re.search(r'\b(?:summari[sz]e|recap|give me the gist of)\b.{0,100}\b(?:chat|stream|conversation|discussion)\b|\b(?:chat|stream|conversation|discussion)\b.{0,100}\b(?:summari[sz]e|recap)\b',question,re.I))
                     if re.fullmatch(r"(?:hey|hi|yo|hello)\s+@?robo(?:rath)?[!,.?]*", question.replace("\u200b","").strip(), re.I):
                         reply = "Yo. What’s good?"
+                    elif trend_question and not feature_enabled(self.db,"trends"):
+                        reply="Google Trends is off."
                     elif trend_question and trend_request is None:
                         reply="Name that was searched for, or ask about your own username, and give a supported country if you don't mean Israel."
                     elif trend_request is not None:
-                        reply=await lookup_trends(trend_request,self.http)
+                        key=read_secret("serpapi",os.getenv("SERPAPI_API_KEY",""))
+                        reply=await lookup_trends(trend_request,self.http,key)
                     elif (summary_request or (memory_query and not activity)) and not self.history_access_allowed(user):
                         reply="Fuck off, it's none of your business." if self.home_room() else "Archived chat is owner-only."
                     elif summary_request:
@@ -1127,10 +1153,10 @@ class Bridge:
                           and not needs_lookup(question)
                           and (joke := curated_joke(question, mid)) is not None):
                         reply=joke
-                    elif web_enabled and market_question(question):
-                        quote = await self.market.quote() if feature_enabled(self.db, "market") else ""
-                        reply = (quote + ". Market moves alone can’t forecast war. " +
-                                 await shorten_sources(MARKET_SOURCE, self.http, limit=1)) if quote else "TA-35 delayed quote unavailable."
+                    elif market_question(question):
+                        reply=await market_reply(self,question)
+                    elif is_news_query(resolved_query or question) and not feature_enabled(self.db,"news"):
+                        reply="News lookup is off."
                     elif web_enabled and is_news_query(resolved_query or question):
                         archive_request=bool(re.search(
                             r"\b(?:at stream start|earlier headlines?|headlines? (?:you|did you) (?:read|save|fetch)|what did you find at the start|from (?:the )?news archive)\b",
@@ -1187,19 +1213,16 @@ class Bridge:
                             response=await self.router.complete(
                                question,tier="chat",
                                sources="",actor_id=user,actor_login=login,actor_role=role,
-                               conversation_context=self.stream_context()+parent_context+history_context(prior,limit=12)+self.shared_chat_context(stream,question,mid,user)+(self.theme.context(stream,question) if self.voice_profile() == RATH else ""),
+                               conversation_context=self.stream_context()+parent_context+history_context(prior,limit=12)+self.shared_chat_context(stream,question,mid,user)+(self.theme.context(stream,question) if self.voice_profile() == RATH and feature_enabled(self.db,"theme") else ""),
                                max_tokens=165,voice_profile=self.voice_profile(),quality=quality,stream_id=stream,
                                custom_style=profiles(self.db).get(self.voice_profile(), ""),
                                trace_id=trace_id,
-                               public_chat_context=self.stream_context()+(
-                                   history_context(prior,limit=4) if not self.history_access_allowed(user) else ""))
+                               public_chat_context=(self.stream_context()+parent_context+
+                                   history_context(prior,limit=8)))
                             reply=sentence_clip(without_raw_links(response.text),budget=370)
-                    if (web_enabled and self.voice_profile() == RATH and regional_question(resolved_query or question)
-                            and not market_question(question)):
-                        quote = await self.market.quote() if feature_enabled(self.db, "market") else ""
-                        if quote:
-                            note = f" | {quote}. Market moves alone can’t forecast war."
-                            reply = sentence_clip(reply, 370 - len(note.encode())) + note
+                    if self.voice_profile()=="alexis":
+                        reply=public_answer(reply) or "That reply didn’t fit this room."
+                    reply=await add_market(self,reply,resolved_query or question,self.voice_profile())
                     await self.twitch_reply(reply,mid)
                     self.db.execute("UPDATE chat_events SET command=?,answer_text=?,status=? WHERE message_id=? AND status!='privacy_redacted'",
                                     ('clarification' if reply.startswith('Which Twitch username should I count?') else "search" if search_match else "chat",reply,"answered",mid))
@@ -1211,7 +1234,9 @@ class Bridge:
                     try:
                         notice = ("The AI spending limit blocked this reply. Your invoke was refunded."
                                   if isinstance(err, ModelBudgetUnavailable)
-                                  else "I couldn’t finish that reply. Try the question again.")
+                                  else "Qwen couldn’t finish that reply. Your invoke was refunded."
+                                  if model_route(self.db,self.voice_profile())=="qwen" and isinstance(self.router, Router) and isinstance(err,(RuntimeError,TimeoutError))
+                                  else "I couldn’t finish that reply. Your invoke was refunded.")
                         await self.twitch_reply(notice,mid)
                     except Exception as send_err:
                         LOG.warning("failure reply unavailable (%s)",type(send_err).__name__)

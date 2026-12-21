@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as tmp:
     class FakeSocket:
         def __init__(self): self.sent = []
         async def send(self, text): self.sent.append(text)
-    async def test():
+    async def _run_regression():
         bridge = IRCAdapter()
         bridge.ws = FakeSocket()
         bridge.bridge.access.change("1414798445","fixture-grant","1234","viewer","conversation",True)
@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
         await bridge.bridge.http.aclose()
         bridge.bridge.db.close()
     try:
-        asyncio.run(test())
+        asyncio.run(_run_regression())
     finally:
         bridge_module.DB_PATH=old_db_path
         ia.NICK,ia.CHANNEL,ia.OWNER_ONLY_TEST,ia.MIN_REPLY_INTERVAL=old_nick,old_channel,old_test,old_interval

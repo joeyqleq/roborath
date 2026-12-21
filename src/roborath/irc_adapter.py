@@ -24,7 +24,10 @@ from websockets.asyncio.client import connect
 from bridge import Bridge, clean_request, DB_PATH
 from archive_pipeline import ArchivePipeline
 from dj_profiles import RATH, PROFILES, automatic_profile, profile_name
-from operator_settings import ensure_profiles, profiles
+from operator_settings import (OPS, PROVIDERS, ambient_enabled, changed, ensure_profiles,
+                               feature_enabled, get, health, num, profiles, put, read_secret,
+                               room_settings, strict_qa)
+from room_runtime import plan_twitch
 from track_id import TrackID
 from crowd import Crowd
 from access_control import requested_capability
@@ -146,6 +149,11 @@ class IRCAdapter:
         self.profile_overrides = {}
         self.pending_join = None
         self.move_timeout = None
+        self._move_job = None
+        self._crowd_checks = {}
+        self._acknowledged = False
+        self._room_tags = {}
+        self._heartbeat = 0.0
         self.bridge.db.execute("""CREATE TABLE IF NOT EXISTS rr_channel_settings
             (channel TEXT PRIMARY KEY, broadcaster_id TEXT NOT NULL, profile TEXT NOT NULL,
              active INTEGER NOT NULL DEFAULT 0)""")
@@ -157,6 +165,7 @@ class IRCAdapter:
                 self.channel, self.room_id = login, broadcaster_id
         ensure_profiles(self.bridge.db)
         self.bridge.db.commit()
+        self.publish_defaults()
         self.track_id = TrackID(self.bridge.db, owner_id=self.bridge.access.owner_id)
         self.crowd = Crowd()
         self.owner_title_count = 0
@@ -193,25 +202,149 @@ class IRCAdapter:
         self.bridge.access.broadcaster_id = scope
         self.bridge.access.invokes.broadcaster_id = scope
 
-    def crowd_allowed(self):
-        return (
-            self.voice_profile() in ("rollers", "afterhours")
-            and bool(self.bridge.live_stream)
-            and time.monotonic() < self.bridge.live_verified_until
-            and not self.bridge.access.muted()
-            and not self.bridge.access.powered_off()
-            and self.bridge.access.invokes.access("crowd-public") is not False
-        )
+    def publish_defaults(self):
+        db = self.bridge.db
+        # The dashboard has no access to the IRC environment or provider tokens.
+        with db:
+            values = {
+                "home": self.home_channel, "threaded": int(THREADED_REPLIES),
+                "room_wait": MIN_REPLY_INTERVAL, "user_wait": os.getenv("GT_USER_COOLDOWN_SECONDS", "8"),
+                "strict": int(os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE","false").lower()=="true"),
+                "default": self.bridge.access.invokes.default_limit(),
+                "daily_cents": round(float(os.getenv("ROBORATH_DAILY_MODEL_USD","1"))*100),
+                "stream_cents": round(float(os.getenv("ROBORATH_STREAM_MODEL_USD","0.25"))*100),
+            }
+            for provider in PROVIDERS:
+                values["has:"+provider] = int(bool(os.getenv(provider+"_API_KEY")))
+                values["provider:"+provider] = os.getenv(provider+"_ENABLED",
+                    "false" if provider in {"FREEMODEL","LUCE"} else "true").lower()
+            values["has:SERPAPI"] = int(bool(os.getenv("SERPAPI_API_KEY")))
+            for key, value in values.items():
+                put(db,"runtime:"+key, value)
 
-    async def post_crowd_reaction(self, reply):
+    def publish_status(self, tags=None):
+        db = self.bridge.db
+        if tags is not None:
+            self._room_tags.update({k:v for k,v in tags.items()
+                if k in {"slow","followers-only","subs-only","emote-only","r9k"}
+                and re.fullmatch(r"-?[0-9]{1,8}",v)})
+        live = bool(self.bridge.live_stream and time.monotonic()<self.bridge.live_verified_until)
+        restrictions = []
+        minutes = int(self._room_tags.get("followers-only","-1"))
+        if minutes >= 0:
+            restrictions.append(f"Followers only ({minutes} min)")
+        if self._room_tags.get("subs-only") == "1":
+            restrictions.append("Subscribers only")
+        if self._room_tags.get("emote-only") == "1":
+            restrictions.append("Emotes only")
+        if self._room_tags.get("r9k") == "1":
+            restrictions.append("Unique messages only")
+        if int(self._room_tags.get("slow",0)) > 0:
+            restrictions.append("Slow mode "+self._room_tags["slow"]+"s")
+        with db:
+            put(db,"runtime:stream_id",self.stream_cache[0])
+            put(db,"runtime:profile",self.voice_profile())
+            put(db,"runtime:channel",self.channel)
+            put(db,"runtime:live",int(live))
+            put(db,"runtime:title",self.stream_metadata.get("title","") if live else "")
+            put(db,"runtime:ambient",int(ambient_enabled(db)))
+            put(db,"runtime:default",self.bridge.access.invokes.default_limit())
+            put(db,"runtime:restrictions",", ".join(restrictions))
+        health(db,"twitch","Connected" if self._acknowledged else "Joining",
+               ("Live" if live else "Offline" if self.stream_cache[0].startswith("offline-") else "Checking stream")
+               +" · #"+self.channel)
+        self._heartbeat = time.monotonic()+10
+
+    def finish_job(self, ident, status, detail):
+        if ident is not None:
+            with self.bridge.db:
+                self.bridge.db.execute("UPDATE rr_operations SET status=?,detail=?,updated=? WHERE id=?",
+                                       (status,detail,time.time(),ident))
+
+    async def process_operation(self):
+        """Bounded owner actions only. A queued job can never submit IRC text."""
+        db = self.bridge.db
+        now = time.time()
+        if self.pending_join:
+            return
+        with db:
+            db.execute("""UPDATE rr_operations SET status='expired',detail='Expired before confirmation',updated=?
+                WHERE status IN ('queued','running') AND updated<?""",(now,now-90))
+            job=db.execute("SELECT id,kind,target,amount FROM rr_operations WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+            if not job:
+                return
+            ident,kind,target,amount=job
+            if not db.execute("UPDATE rr_operations SET status='running',updated=? WHERE id=? AND status='queued'",
+                              (now,ident)).rowcount:
+                return
+        try:
+            if kind not in OPS or not self.bridge.access.is_owner(OWNER_TWITCH_ID):
+                raise ValueError("unsupported")
+            original = self.channel
+            if kind=="move":
+                if target==self.channel:
+                    self.finish_job(ident,"done","Already joined")
+                    return
+                uid,login=await self.lookup_login(target)
+                if self.channel != original or self.pending_join:
+                    raise ValueError("changed")
+                await self.begin_move(login,uid,ident)
+                return
+            action={"grant":"add","revoke":"deny"}.get(kind,kind)
+            targets=[]
+            if target=="*":
+                targets.append("*")
+            else:
+                logins=target.split(",")
+                if not 1<=len(logins)<=12:
+                    raise ValueError("targets")
+                for login in logins:
+                    uid, canonical = await self.lookup_login(login)
+                    if uid==OWNER_TWITCH_ID or self.bridge.transcript.is_opted_out(uid):
+                        raise ValueError("owner or opt-out")
+                    with db:
+                        db.execute("INSERT OR REPLACE INTO rr_identity_names VALUES (?,?)",(uid,canonical))
+                    if uid not in targets:
+                        targets.append(uid)
+            stream=await self.stream_id()
+            if self.channel!=original or self.pending_join or time.time()-now>80 or stream.startswith("uncertain-"):
+                self.finish_job(ident,"failed","Channel changed or stream unverified. Retry the change.")
+                return
+            if targets == ["*"] and not db.execute("SELECT enabled FROM rr_invoke_global WHERE singleton=1").fetchone()[0]:
+                self.finish_job(ident,"failed","Reopen viewer access before changing everyone’s allowance.")
+                return
+            self.bridge.access.invokes.apply(OWNER_TWITCH_ID,"dashboard-job-"+str(ident),targets,
+                                             action,amount,stream)
+            self.finish_job(ident,"done","Access removed" if action=="deny" else "Applied to "+stream)
+        except (ValueError,LookupError,PermissionError,httpx.HTTPError,OSError,sqlite3.Error) as exc:
+            self.finish_job(ident,"failed","Check the login, access and channel. "+type(exc).__name__)
+
+    async def operator_loop(self):
+        while self.ws:
+            try:
+                if time.monotonic()>=self._heartbeat:
+                    if self.bridge.router:
+                        self.bridge.router.refresh(self.bridge.db)
+                    self.publish_status()
+                if self._acknowledged:
+                    await self.process_operation()
+            except Exception as exc:
+                LOG.warning("Dashboard sync failed (%s)", type(exc).__name__)
+            await asyncio.sleep(1)
+
+    def crowd_allowed(self,key=""):
+        check=self._crowd_checks.get(key)
+        return bool(check and not self.pending_join and check())
+
+    async def post_crowd_reaction(self, reply, allowed):
         key = "crowd:" + uuid4().hex
+        self._crowd_checks[key] = allowed
         self.bridge._crowd_posts.add(key)
         try:
-            await self.reply(reply, key)
-        except (PermissionError, OSError):
-            pass
+            await self.reply(reply,key)
         finally:
             self.bridge._crowd_posts.discard(key)
+            self._crowd_checks.pop(key,None)
 
     def room_streams(self):
         rows = self.bridge.db.execute(
@@ -278,9 +411,12 @@ class IRCAdapter:
                     self.bridge.db.execute("""INSERT INTO rr_channel_settings(channel,broadcaster_id,profile)
                         VALUES(?,?,?) ON CONFLICT(channel) DO UPDATE SET profile=excluded.profile""",
                         (self.channel, self.room_id, name))
+                    self.bridge.db.execute("UPDATE rr_rooms SET profile=? WHERE scope=?",(name,"twitch:"+self.channel))
+                    changed(self.bridge.db,"twitch:"+self.channel)
+                self.publish_status()
                 await confirm(f"{self.channel} | profile {self.voice_profile()}.")
             else:
-                await confirm("Profiles: rath, rollers, afterhours, neutral, auto.")
+                await confirm("Profiles: rath, rollers, afterhours, neutral, alexis, rusty, steve, auto.")
             return True
         if self.pending_join or target == self.channel:
             if not self.bridge.access.powered_off():
@@ -294,15 +430,29 @@ class IRCAdapter:
             return True
         if not self.bridge.access.powered_off():
             await confirm(f"Trying {login}.")
-        await self.ws.send(f"JOIN #{login}\r\n")
-        self.pending_join = (login, broadcaster_id)
-        self.move_timeout = asyncio.create_task(self._expire_join(login))
+        if not self.pending_join and login != self.channel:
+            await self.begin_move(login,broadcaster_id)
         return True
+
+    async def begin_move(self, login, broadcaster_id, ident=None):
+        if (self.pending_join or not self.ws or not re.fullmatch("[a-z0-9_]{3,25}",login)
+                or not broadcaster_id.isdigit() or login==self.channel):
+            raise ValueError("Invalid or concurrent move")
+        self.pending_join = (login, broadcaster_id)
+        self._move_job = ident
+        self.move_timeout = asyncio.create_task(self._expire_join(login))
+        try:
+            await self.ws.send(f"JOIN #{login}\r\n")
+        except BaseException:
+            self.pending_join = self._move_job = None
+            self.move_timeout.cancel()
+            raise
 
     async def _expire_join(self, channel):
         await asyncio.sleep(12)
         if self.pending_join and self.pending_join[0] == channel:
-            self.pending_join = None
+            self.finish_job(self._move_job,"failed","Twitch did not confirm the new room. Still in #"+self.channel)
+            self.pending_join = self._move_job = None
             LOG.warning("Twitch did not acknowledge destination #%s", channel)
             if self.ws:
                 with contextlib.suppress(Exception):
@@ -327,7 +477,10 @@ class IRCAdapter:
                         (channel, room_id, self.profile_overrides.get(channel, "auto")))
                 self.channel, self.room_id = channel, room_id
                 self._set_broadcaster_scope()
-                self.pending_join = None
+                self.finish_job(self._move_job,"done","Twitch confirmed #"+channel)
+                self.pending_join = self._move_job = None
+                self._acknowledged = True
+                self._room_tags = {}
                 self.crowd.messages.clear()
                 self.stream_metadata = {}
                 self.stream_cache = ("", 0.0)
@@ -335,6 +488,7 @@ class IRCAdapter:
                 self.bridge.live_stream = None
                 self.bridge.live_verified_until = 0
                 await self.ws.send(f"PART #{previous}\r\n")
+        self.publish_status()
         LOG.info("Twitch move acknowledged #%s", channel)
 
     def stream_context(self):
@@ -540,14 +694,15 @@ class IRCAdapter:
                     (SAEED_TWITCH_ID,)).fetchone()
                 first_saeed_greeting = sent is None
                 profile_prefix = SAEED_FIRST_GREETING if first_saeed_greeting else SAEED_RETURN_GREETING
-            threaded = THREADED_REPLIES or message_id in self.bridge._native_followups
+            threaded = get(self.bridge.db,"threaded",str(int(THREADED_REPLIES))) == "1" or message_id in self.bridge._native_followups
             if not threaded and re.fullmatch(r"[a-z0-9_]{3,25}",login or "",re.I):
                 profile_prefix=("@"+login+" "+profile_prefix).strip()
             prefix=profile_prefix+" " if profile_prefix else ""
             answer=prefix+sentence_clip(answer,420-len(prefix.encode()))
             if not answer:
                 return
-            remaining = MIN_REPLY_INTERVAL - (time.monotonic() - self.last_send)
+            pacing = num(self.bridge.db,"room_wait",MIN_REPLY_INTERVAL) if MIN_REPLY_INTERVAL else 0
+            remaining = pacing - (time.monotonic() - self.last_send)
             if remaining > 0:
                 await asyncio.sleep(remaining)
             # Check again after pacing: a mute/revoke may have arrived while a
@@ -597,11 +752,12 @@ class IRCAdapter:
                 if self.channel != self.home_channel or self.voice_profile() != RATH:
                     await asyncio.sleep(10)
                     continue
-                strict=os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE","false").lower()=="true"
+                strict=strict_qa(self.bridge.db)
                 live=bool(self.bridge.live_stream and time.monotonic()<self.bridge.live_verified_until)
                 # This scoped campaign has explicit owner authorization for
                 # public remarks; ordinary QA-gated timers remain separate.
-                if live and not self.bridge.access.muted() and self.bridge.access.invokes.access('theme-public') is not False:
+                if (live and feature_enabled(self.bridge.db,"theme") and not self.bridge.access.muted()
+                        and self.bridge.access.invokes.access("theme-public") is not False):
                     themed=self.bridge.theme.reserve_post(stream,time.time())
                     if themed:
                         key='theme:'+stream
@@ -609,10 +765,10 @@ class IRCAdapter:
                         try:await self.reply(themed,key)
                         finally:self.bridge._theme_posts.discard(key)
                 promotion=self.bridge.notifications.follow_tick(stream,live=live,
-                    muted=self.bridge.access.muted(),owner_only=strict)
+                    muted=self.bridge.access.muted() or not feature_enabled(self.bridge.db,"promotions"),owner_only=strict)
                 if promotion:
                     await self.reply(promotion,"")
-                if strict or not live or self.bridge.access.muted():
+                if strict or not live or self.bridge.access.muted() or not feature_enabled(self.bridge.db,"reminders"):
                     await asyncio.sleep(10)
                     continue
                 due = self.bridge.notifications.due(limit=4)
@@ -644,13 +800,17 @@ class IRCAdapter:
                     await ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands\r\n")
                     await ws.send("JOIN #" + self.channel + "\r\n")
                     LOG.info("Connecting to Twitch channel %s as normal viewer", self.channel)
+                    self._acknowledged = False
+                    self._room_tags.clear()
+                    self._heartbeat = 0.0
+                    operator_task=asyncio.create_task(self.operator_loop())
                     reminder_task=asyncio.create_task(self.reminder_loop())
                     try:
                         await self.read_irc(ws)
                     finally:
                         reminder_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await reminder_task
+                        operator_task.cancel()
+                        await asyncio.gather(reminder_task,operator_task,return_exceptions=True)
             except PermissionError as exc:
                 LOG.error("IRC permissions failure: %s", exc)
                 return
@@ -658,7 +818,10 @@ class IRCAdapter:
                 LOG.warning("IRC transport disconnected (%s); reconnecting", type(exc).__name__)
             finally:
                 self.ws = None
-                self.pending_join = None
+                self._acknowledged = False
+                self.finish_job(self._move_job,"failed","Twitch disconnected before confirmation")
+                health(self.bridge.db,"twitch","Disconnected","Check Twitch authorization and network")
+                self.pending_join = self._move_job = None
                 if self.move_timeout:
                     self.move_timeout.cancel()
                 self.bridge.live_verified_until=0.0
@@ -687,6 +850,8 @@ class IRCAdapter:
                     tags = parse_tags(line[1:].split(" ", 1)[0]) if line.startswith("@") else {}
                     notice_id = tags.get("msg-id", "")
                     room = line.split(" NOTICE #", 1)[1].split(" ", 1)[0]
+                    if re.fullmatch(r"[a-z0-9_]{1,25}",room):
+                        health(self.bridge.db,"notice:"+room,notice_id if re.fullmatch(r"[a-z0-9_]{1,64}",notice_id) else "Notice",category)
                     LOG.warning("Twitch IRC NOTICE received category=%s channel=%s code=%s",
                                 category, room if re.fullmatch(r"[a-z0-9_]{1,25}", room) else "unknown",
                                 notice_id if re.fullmatch(r"[a-z0-9_]{1,64}", notice_id) else "unknown")
@@ -698,13 +863,20 @@ class IRCAdapter:
                     continue
                 if " PRIVMSG #" not in line:
                     if " ROOMSTATE #" in line and line.startswith("@"):
-                        room = parse_tags(line[1:].split(" ", 1)[0]).get("room-id", "")
+                        tags = parse_tags(line[1:].split(" ", 1)[0])
+                        room = tags.get("room-id", "")
                         name = line.split(" ROOMSTATE #", 1)[1].split(" ", 1)[0].lower()
                         if self.pending_join and name == self.pending_join[0] and room.isdigit():
                             await self._complete_join(name, room)
-                        elif name == self.channel and room.isdigit() and room != self.room_id:
-                            self.room_id = room
-                            self.stream_cache = ("", 0.0)
+                        if name == self.channel and room.isdigit() and (self.room_id==room or not self.room_id):
+                            self.room_id=room
+                            self._acknowledged=True
+                            with self.bridge.db:
+                                self.bridge.db.execute("UPDATE rr_channel_settings SET active=0 WHERE active=1 AND channel<>?",(name,))
+                                self.bridge.db.execute("""INSERT INTO rr_channel_settings VALUES(?,?,?,1)
+                                    ON CONFLICT(channel) DO UPDATE SET broadcaster_id=excluded.broadcaster_id,active=1""",
+                                    (name,room,self.profile_overrides.get(name,"auto")))
+                            self.publish_status(tags)
                     elif f" CLEARMSG #{self.channel} " in line and line.startswith("@") and not self.bridge.access.powered_off():
                         tags=parse_tags(line[1:].split(" ",1)[0])
                         mid=tags.get("target-msg-id")
@@ -730,7 +902,9 @@ class IRCAdapter:
                 except (httpx.HTTPError, OSError, sqlite3.Error, PermissionError) as exc:
                     LOG.warning("Channel control failed (%s)", type(exc).__name__)
                     continue
-                if payload["room_id"] and payload["room_id"] != self.room_id:
+                if payload["room_id"] and self.room_id and payload["room_id"] != self.room_id:
+                    continue
+                if payload["room_id"] and not self.room_id:
                     self.room_id = payload["room_id"]
                     self.stream_cache = ("", 0.0)
                 if self.bridge.access.powered_off():
@@ -743,14 +917,21 @@ class IRCAdapter:
                 if self._disconnect_at:
                     self.bridge.transcript.mark_gap(stream,self._disconnect_at,datetime.now(timezone.utc),"IRC disconnected; messages unavailable")
                     self._disconnect_at=None
+                if (not room_settings(self.bridge.db,"twitch:"+self.channel,self.voice_profile())["enabled"]
+                        and not self.bridge.access.is_owner(payload["chatter_user_id"])
+                        and not re.fullmatch(r"!rr\s+(?:privacy|optout|optin)",payload["message"]["text"].strip(),re.I)):
+                    continue
                 if not await self.bridge.observe_public(payload):continue
                 payload["_observed"]=True
-                if len(self._chat_tasks) < 32 and self.crowd_allowed() and not self.bridge.transcript.is_opted_out(payload["chatter_user_id"]):
-                    reaction = self.crowd.observe(stream, self.voice_profile(), payload)
-                    if reaction:
-                        task = asyncio.create_task(self.post_crowd_reaction(reaction))
-                        self._chat_tasks.add(task)
-                        task.add_done_callback(self._chat_tasks.discard)
+                if len(self._chat_tasks) < 32 and not self.pending_join:
+                    try:
+                        reaction = plan_twitch(self,payload,stream)
+                        if reaction:
+                            task = asyncio.create_task(reaction)
+                            self._chat_tasks.add(task)
+                            task.add_done_callback(self._chat_tasks.discard)
+                    except (ValueError,sqlite3.Error,KeyError,TypeError) as exc:
+                        LOG.warning("Engagement plan skipped (%s)",type(exc).__name__)
                 # Bound queued AI work while still recording every public line.
                 if len(self._chat_tasks)>=32 and not self.bridge.access.is_owner(payload['chatter_user_id']):continue
                 task=asyncio.create_task(self.bridge.on_chat(payload))

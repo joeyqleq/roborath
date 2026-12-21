@@ -1,6 +1,7 @@
 """On-demand audio identification for the currently joined public channel."""
 
 import asyncio
+from operator_settings import num
 import io
 import re
 import sqlite3
@@ -123,7 +124,7 @@ class TrackID:
             if self.db.execute("SELECT 1 FROM rr_track_requests WHERE message_id=?", (message_id,)).fetchone():
                 return "duplicate"
             count = self.db.execute("SELECT count(*) FROM rr_track_requests WHERE user_id=?", (user_id,)).fetchone()[0]
-            if count >= 2 and user_id != self.owner_id:
+            if count >= num(self.db, 'track_limit') and user_id != self.owner_id:
                 return "limited"
             self.db.execute("INSERT INTO rr_track_requests VALUES (?,?,?)", (message_id, user_id, now))
         return "reserved"
@@ -136,7 +137,7 @@ class TrackID:
             if reservation == "duplicate":
                 return ""
             if reservation == "limited":
-                return "You’ve used both track IDs for the last 24 hours."
+                return "You’ve reached the track ID limit for the last 24 hours."
             key = (channel, stream_id)
             try:
                 if self.cache and self.cache[0] == key and time.monotonic() < self.cache[1]:

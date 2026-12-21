@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import re
 import sqlite3
 from typing import Iterable
+from operator_settings import get, num
 
 OWNER_TWITCH_ID = "1414798445"
 PREFIX = re.compile(r"^(?:!?ask\s*[,!:]?\s+|!rr\s+(?:(?:ask|roborath|roboraf)\s+)?|(?:hey\s+)?@?roborath\s*[,!:]?\s+)", re.I)
@@ -204,12 +205,19 @@ class InvokeStore:
                 (message_id, str(actor_id), "reopen"))
 
     def default_limit(self):
-        return 5 if os.getenv("ROBORATH_DEFAULT_VIEWER_INVOKES") == "5" else 0
+        mode = get(self.db, "twitch_access")
+        if mode == "owner":
+            return 0
+        if mode == "public":
+            return num(self.db, "viewer_limit")
+        return num(self.db, "viewer_limit") if os.getenv("ROBORATH_DEFAULT_VIEWER_INVOKES") == "5" else 0
 
     def access(self, user_id: str) -> bool | None:
         """True/False for explicit shared/wildcard policy; None for legacy policy."""
         if self.owner_id and str(user_id) == self.owner_id:
             return True
+        if get(self.db, "twitch_access") == "owner":
+            return False
         enabled = self.db.execute("SELECT enabled FROM rr_invoke_global WHERE singleton=1").fetchone()
         if not enabled or not enabled[0]:
             return False

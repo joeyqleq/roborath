@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as tmp:
     async def mock_shortlinks(text, client, limit=2):
         return text.replace("https://example.org", "https://is.gd/mock")
     bridge.shorten_sources = mock_shortlinks
-    async def test():
+    async def _run_regression():
         bot=Bridge()
         outgoing=[]
         async def stream():return "stream-test-123"
@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(outgoing)==3
         await bot.http.aclose();bot.db.close()
     try:
-        asyncio.run(test())
+        asyncio.run(_run_regression())
     finally:
         bridge.DB_PATH=old_db_path
         os.environ.pop("ROBORATH_PUBLIC_ACCESS_ENABLED",None)

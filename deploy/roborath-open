@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Open a one-use dashboard session. No permanent secret touches the clipboard or disk."""
+import base64
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+URL = "http://127.0.0.1:8730"
+os.environ.setdefault("XDG_RUNTIME_DIR", "/run/user/"+str(os.getuid()))
+try:
+    subprocess.run(["systemctl", "--user", "start", "roborath-tunnel.service"],
+                   timeout=12, check=True, capture_output=True)
+    secret = subprocess.run(["ssh","-o","BatchMode=yes","-o","ConnectTimeout=8","ora3",
+                              "sudo -n cat /etc/roborath-dashboard.env"],
+                             capture_output=True, check=True, timeout=16).stdout.decode()
+    token = next(line.split("=",1)[1].strip().strip("\"'") for line in secret.splitlines()
+                 if line.startswith("ROBORATH_DASHBOARD_TOKEN="))
+    auth = base64.b64encode(("owner:" + token).encode()).decode()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(URL+"/desktop", data=b"", headers={
+        "Authorization": "Basic "+auth, "X-RoboRath-Desktop":"1"})
+    for attempt in range(6):
+        try:
+            with opener.open(req,timeout=5) as response:
+                code = response.read(100).decode().strip()
+            break
+        except OSError:
+            if attempt == 5:
+                raise
+            time.sleep(1)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{40,64}",code):
+        raise ValueError("Unavailable")
+    url = URL + "/open?ticket=" + code
+    if "--check" in sys.argv:
+        import http.cookiejar
+        jar = http.cookiejar.CookieJar()
+        auth_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                                 urllib.request.HTTPCookieProcessor(jar))
+        with auth_opener.open(url,timeout=10) as r:
+            if r.status != 200 or b"Sign out" not in r.read() or not len(jar):
+                raise ValueError("Sign-in failed")
+        print("Dashboard sign-in verified")
+    else:
+        subprocess.Popen(["xdg-open",url], start_new_session=True,
+                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+except (OSError,subprocess.SubprocessError,ValueError,StopIteration):
+    if "--check" not in sys.argv:
+        subprocess.run(["zenity","--error","--title=RoboRath",
+            "--text=Cannot reach the private control room. Check your network and reopen RoboRath."],
+            check=False)
+    sys.exit("RoboRath connection or sign-in failed.")

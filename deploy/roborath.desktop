@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RoboRath
+Comment=Sign in to your private RoboRath control room
+Exec=roborath-open
+Icon=applications-games
+Terminal=false
+Categories=Network;Chat;
+StartupNotify=false

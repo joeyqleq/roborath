@@ -1,0 +1,12 @@
+[Unit]
+Description=Private RoboRath control room over SSH
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ForwardAgent=no -o ControlMaster=no -o ControlPath=none -L 127.0.0.1:8730:127.0.0.1:8730 ora3
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

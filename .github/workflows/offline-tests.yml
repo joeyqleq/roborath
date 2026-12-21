@@ -23,8 +23,8 @@ jobs:
         run: ruff check src tests --select E9,F63,F7,F82
       - name: Verify syntax
         run: python -m compileall -q src/roborath
-      - name: Run SQLite unit tests
-        run: PYTHONPATH=src/roborath python -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Run offline unit and integration tests
+        run: PYTHONPATH=src/roborath python -m pytest -q
       - name: Run bridge regression checks
         run: |
           PYTHONPATH=src/roborath python tests/test_bridge.py

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from operator_settings import strict_qa, get
 
 
 MAX_BYTES = 360
@@ -47,14 +48,14 @@ def _name(db: sqlite3.Connection, user_id: str) -> str:
 
 def _global_state(access) -> tuple[bool, bool]:
     db = access.db
-    strict = os.getenv("ROBORATH_OWNER_ONLY_TEST_MODE", "false").casefold() == "true"
+    strict = strict_qa(db)
     muted = access.muted()
     try:
         row = db.execute("SELECT enabled FROM rr_invoke_global WHERE singleton=1").fetchone()
         global_enabled = bool(row[0]) if row else True
     except sqlite3.Error:
         global_enabled = True
-    return strict, (not muted and global_enabled)
+    return strict, (not muted and global_enabled and get(db,"twitch_access")!="owner")
 
 
 def render_status(access, stream_id: str, live: bool, model: str) -> str:

@@ -6,7 +6,7 @@ import re
 
 PAGES = {
     1: "Help 1/4 | Start with !rr and write your question. Try !rr latest Israel news, !rr tell me a joke, or !rr how many words have I said? Music and games: !rr help 2.",
-    2: "Help 2/4 | Music: !rr trackid or !rr artist Roni Size. Mario: !rr mario scores or !rr win joey. More: !rr help trackid, !rr help artist, or !rr help mario. Privacy and reminders: !rr help 3.",
+    2: "Help 2/4 | Music: !rr trackid or !rr artist Roni Size. Mario: !rr mario scores or !rr win joey. Markets: !rr market 5. More: !rr help market, artist, trackid or mario. Privacy and reminders: !rr help 3.",
     3: "Help 3/4 | Privacy: !rr privacy, !rr optout, !rr optin. Reminders: !rr remind 20m stretch or !rr reminders. Owner controls: !rr help 4.",
     4: "Help 4/4 | Joeyleq only: !rr status, !rr show access, !rr give saeedmsr 5 invokes, !rr global allow, !rr global turn off, !rr die, !rr rise. More: !rr help permissions.",
 }
@@ -31,6 +31,7 @@ TOPICS = {
     "news": "!rr latest Israel news retrieves dated publisher summaries with a source. !rr latest world news also works. Coverage may be incomplete; no matching recent report means unavailable, not no event. RSS summaries are publisher reports, not independent proof.",
     "artist": "Use !rr artist joeyq or !rr artist Roni Size. If names collide, reply with the option number or type !rr artist 1. Counts are labeled by catalog.",
     "trackid": "Use !rr trackid or !rr track id in any live Twitch room. Viewers get 2 requests per rolling 24h. Joeyleq has no daily cap.",
+    "market": "Use !rr market, !rr market 5 or !rr market 20 for delayed TA-35, TA-90, banks, S&P 500 and USD/ILS observations over trading sessions. Price movements alone cannot predict war.",
     "theme": "Joeyleq only: !rr theme status shows the temporary theme. !rr theme off stops it.",
     "trends": 'Trends: !rr has my username been searched for in Israel in the last 60 days? Or !rr was Martin Crank searched for in Finland in the last 30 days? Uses relative Trends interest, not people or exact search counts.',
 }

@@ -4,10 +4,12 @@ version = "0.1.0"
 description = "Unprivileged Twitch IRC -> Mattermost AI bridge"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["websockets>=14,<17", "httpx>=0.27,<1", "ddgs>=9,<11"]
+dependencies = ["websockets>=14,<17", "httpx>=0.27,<1", "ddgs>=9,<11", "discord.py>=2.6,<3"]
 [project.optional-dependencies]
 music = ["streamlink>=8,<9", "shazamio>=0.9,<1"]
-dev = ["pytest>=8,<10", "ruff>=0.14,<1"]
+dev = ["pytest>=8,<10", "ruff>=0.14,<1", "pytest-asyncio>=0.25,<2"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src/roborath"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

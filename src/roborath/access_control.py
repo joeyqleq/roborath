@@ -12,6 +12,7 @@ import sqlite3
 from policy import parse_public
 from policy import OWNER_TWITCH_ID
 from invokes import InvokeStore
+from operator_settings import get
 
 CAPABILITIES = ("conversation", "fact", "research")
 LOGIN = r'@?["\'“”‘’]?([a-z][a-z0-9_]{2,24})["\'“”‘’]?'
@@ -103,7 +104,7 @@ def requested_capability(raw: str) -> str | None:
         return "fact"
     if re.match(r'^(?:!research|!rr\s+research|@roborath\s+research|(?:hey\s+)?roborath\s*[:,!]\s*research)(?=\s|$)',text):
         return "research"
-    if re.fullmatch(r'!rr\s+(?:help(?:\s+(?:[1-4]|ask|search|verify|fact|research|mario|alerts|triggers|reminders|privacy|permissions|admin|status|stats|leaderboard|memory|news|theme|trends|artist|trackid))?|commands(?:\s+[1-4])?)',text):return "help"
+    if re.fullmatch(r'!rr\s+(?:help(?:\s+(?:[1-4]|ask|search|verify|fact|research|mario|alerts|triggers|reminders|privacy|permissions|admin|status|stats|leaderboard|memory|news|theme|trends|artist|trackid|market))?|commands(?:\s+[1-4])?)',text):return "help"
     if re.fullmatch(r'!(?:ask|search)\s*',text):return "conversation"
     if re.fullmatch(r'!(?:fact|check)\s*',text):return "fact"
     if re.fullmatch(r'!research\s*',text):return "research"
@@ -201,22 +202,26 @@ class TestAccess:
         return {row[0] for row in self.db.execute("SELECT capability FROM rr_test_access WHERE user_id=?",(user_id,))}
 
     def allowed(self,user_id:str,cap:str)->bool:
-        if not self.owner_id or not self.owner_id.isdigit() or self.muted():return False
+        if not self.owner_id or not self.owner_id.isdigit() or self.muted() or self.powered_off():return False
         if self.is_owner(user_id):return True
+        if get(self.db,'twitch_access')=='owner':return False
         explicit=self.invokes.access(user_id)
         if explicit is not None:return explicit and cap in (*CAPABILITIES,'help')
         if self.broadcaster_id.isdigit() and user_id==self.broadcaster_id and cap in CAPABILITIES:
             return True
-        if os.getenv("ROBORATH_PUBLIC_ACCESS_ENABLED","false").lower()=="true" and cap in (*CAPABILITIES,"help"):
+        if (get(self.db,'twitch_access')=='public' or (not get(self.db,'twitch_access') and os.getenv("ROBORATH_PUBLIC_ACCESS_ENABLED","false").lower()=="true")) and cap in (*CAPABILITIES,"help"):
             return True
         if cap=="help":return bool(self.capabilities(user_id))
         return cap in self.capabilities(user_id)
 
     def can_receive(self,user_id:str,raw:str,strict:bool=True)->bool:
-        if self.muted():return False
+        if not self.owner_id or not self.owner_id.isdigit() or self.muted() or self.powered_off():return False
         if self.is_owner(user_id):return True
+        mode=get(self.db,'twitch_access')
+        if mode=='owner':return False
         explicit=self.invokes.access(user_id)
         if explicit is not None:return explicit and requested_capability(raw) in (*CAPABILITIES,'help')
+        if mode=='public':return self.allowed(user_id,requested_capability(raw))
         # During owner-only QA grants are intentionally inert. A display name,
         # prior grant or streamer claim cannot bypass this global boundary.
         if strict:
